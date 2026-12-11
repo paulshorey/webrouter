@@ -61,8 +61,12 @@ POSSIBLE_INCIDENT = re.compile(
     r"cyberattaque|rançongiciel|ciberataque|サイバー攻撃|ランサムウェア", re.IGNORECASE,
 )
 HEDGED = re.compile(
-    r"\b(?:claim(?:s|ed)?|alleg(?:edly|ed)|suspect(?:ed|s)?|possible|potential|"
-    r"denies|denied|no evidence|no sign|fake (?:breach|claim)|hoax)\b|présum[ée]|soupçonn[ée]|"
+    r"\b(?:claim(?:s|ed)?|alleg(?:edly|ed)|suspect(?:ed|s)?|possible|potential|whether|"
+    r"denies|denied|no evidence|no signs?|no indication|fake (?:breach|claim)|hoax)\b|"
+    r"\b(?:no (?:known |confirmed )?(?:data breach|unauthori[sz]ed access|active exploitation)|"
+    r"no (?:\w+ )?data (?:was |were )?(?:stolen|exposed|leaked)|"
+    r"not (?:known to be |currently |actively )*(?:exploited|compromised|stolen|exposed|leaked))\b|"
+    r"présum[ée]|soupçonn[ée]|"
     r"supuesta|suposto|と主張|可能性", re.IGNORECASE,
 )
 STOP_WORDS = set((
@@ -76,7 +80,8 @@ GENERIC_WORDS = set((
 ).split())
 SUBJECT = re.compile(
     r"^(?P<name>[\w&’'. -]{2,65}?)\s+(?i:(?:says|confirms?|reports?|discloses?|disclosed|"
-    r"reveals?|suffers?|hit|halts?|takes?|has taken|probes?|investigates?|website\s+offline|cyber[- ]?attack))\b"
+    r"reveals?|suffers?|hit|halts?|takes?|has taken|probes?|investigates?|investigating|"
+    r"website\s+offline|cyber[- ]?attack))\b"
 )
 ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)
 ROUNDUP = re.compile(
@@ -153,15 +158,15 @@ def incident_status(title: str, summary: str) -> str | None:
     if COMPROMISE.search(title):
         return "reported_compromise"
     if EXPLOITATION.search(title):
-        return "observed_exploitation"
+        return "reported_exploitation"
     if not POSSIBLE_INCIDENT.search(title) and not EXPLOITATION.search(summary):
         return None
-    if COMPROMISE.search(summary) and re.search(r"\bconfirm(?:s|ed)\b", summary, re.IGNORECASE):
-        return "reported_compromise"
     if HEDGED.search(summary):
         return "unverified"
+    if COMPROMISE.search(summary) and re.search(r"\bconfirm(?:s|ed)\b", summary, re.IGNORECASE):
+        return "reported_compromise"
     if EXPLOITATION.search(summary):
-        return "observed_exploitation"
+        return "reported_exploitation"
     return "incident_reported"
 
 
@@ -250,11 +255,12 @@ def fetch_gdelt(days: int) -> list[Article]:
     return records
 
 
-def fetch_search_fallback() -> list[Article]:
+def fetch_search_fallback(days: int) -> list[Article]:
+    recency = "day" if days == 1 else "week" if days <= 7 else "month"
     with WebRouter() as router:
         response = router.search(
             "recent public news reports worldwide about blocked hacking attempts, breaches, and ransomware incidents",
-            provider="exa-mcp", recency="week", max_results=20, timeout=20,
+            provider="exa-mcp", recency=recency, max_results=20, timeout=20,
         )
     records = []
     for row in response.results:
@@ -300,16 +306,21 @@ def same_event(left: Article, right: Article) -> bool:
     days_apart = abs(left.date - right.date)
     if days_apart > timedelta(days=3):
         return False
-    if headline_key(left) == headline_key(right):
-        return True
+    same_subject = bool(set(left.subjects) & set(right.subjects))
+    if left.subjects and right.subjects and not same_subject:
+        return False
     if left.cves and right.cves and not set(left.cves) & set(right.cves):
         return False
+    if headline_key(left) == headline_key(right):
+        return True
     left_types = set(ATTACK_TYPES.findall(left.title.casefold()))
     right_types = set(ATTACK_TYPES.findall(right.title.casefold()))
     if left_types and right_types and not left_types & right_types:
         return False
-    if (days_apart <= timedelta(days=2) and set(left.subjects) & set(right.subjects)
-            and "observed_exploitation" not in (left.status, right.status)):
+    statuses = {left.status, right.status}
+    if "reported_attempt" in statuses and len(statuses) > 1:
+        return False
+    if days_apart <= timedelta(days=2) and same_subject and "reported_exploitation" not in statuses:
         return True
     if left.status != right.status:
         return False
@@ -385,7 +396,7 @@ def collect(now: datetime, days: int) -> dict:
     if routes["GDELT"]["status"] == "error":
         route = "WebRouter · exa-mcp"
         try:
-            recent = [item for item in fetch_search_fallback() if cutoff <= item.date <= now]
+            recent = [item for item in fetch_search_fallback(days) if cutoff <= item.date <= now]
             routes[route] = {"status": "ok", "qualifying_records": len(recent)}
             add_articles(articles, recent)
         except Exception as exc:

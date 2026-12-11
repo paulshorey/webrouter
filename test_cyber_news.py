@@ -1,7 +1,8 @@
 from datetime import UTC, datetime
 import unittest
+from unittest.mock import Mock, patch
 
-from cyber_news import article, canonical_url, coverage, incident_status, parse_feed
+from cyber_news import article, canonical_url, coverage, fetch_search_fallback, incident_status, parse_feed
 
 
 DATE = datetime(2026, 12, 10, tzinfo=UTC)
@@ -29,8 +30,8 @@ class CoverageTests(unittest.TestCase):
     def test_distinct_incidents_stay_apart_even_with_the_same_cve(self):
         cve = "CVE-2026-12345"
         incidents = coverage([
-            report(f"Oak Pharmacy reports data breach linked to {cve}", "oak.example"),
-            report(f"Elm University reports data breach linked to {cve}", "elm.example"),
+            report(f"Oak Pharmacy reports data breach linked to widely exploited {cve}", "oak.example"),
+            report(f"Elm University reports data breach linked to widely exploited {cve}", "elm.example"),
         ], {cve: {"date_added": "2026-12-08"}})
         self.assertEqual(len(incidents), 2)
         for incident in incidents:
@@ -41,10 +42,32 @@ class CoverageTests(unittest.TestCase):
     def test_claims_and_attempts_have_explicit_statuses(self):
         self.assertEqual(incident_status("Group claims ransomware attack on hospital", ""), "unverified")
         self.assertEqual(incident_status("Hospital blocked attempted ransomware attack", ""), "reported_attempt")
-        self.assertEqual(incident_status("Vendor says bug is actively exploited", ""), "observed_exploitation")
+        self.assertEqual(incident_status("Vendor says bug is actively exploited", ""), "reported_exploitation")
         self.assertEqual(incident_status("Hospital reports ransomware attack", ""), "incident_reported")
         self.assertIsNone(incident_status("Vendor fixes critical vulnerability in update", ""))
         self.assertIsNone(incident_status("From Alpha to Beta: tracking cyberattacks and outages", ""))
+
+    def test_denial_or_uncertainty_takes_precedence(self):
+        self.assertEqual(incident_status("Vendor says bug is not actively exploited", ""), "unverified")
+        self.assertEqual(incident_status("Health system says no customer data was stolen", ""), "unverified")
+        self.assertEqual(incident_status("Hospital confirms cyber incident", "It confirmed an outage and is "
+                                        "investigating whether data was exposed."), "unverified")
+
+    def test_blocked_attempt_does_not_inflate_coverage_of_confirmed_breach(self):
+        incidents = coverage([
+            report("North Valley Hospital reports phishing attempt", "wire.example"),
+            report("North Valley Hospital confirms data breach", "regionalnews.example"),
+        ], {})
+        self.assertEqual([incident["coverage_score"] for incident in incidents], [1, 1])
+
+    @patch("cyber_news.WebRouter")
+    def test_fallback_uses_a_window_that_covers_the_requested_days(self, router_class):
+        router = router_class.return_value.__enter__.return_value
+        router.search.return_value = Mock(results=[])
+        for days, recency in ((1, "day"), (7, "week"), (8, "month")):
+            with self.subTest(days=days):
+                self.assertEqual(fetch_search_fallback(days), [])
+                self.assertEqual(router.search.call_args.kwargs["recency"], recency)
 
     def test_same_organization_can_appear_under_different_headlines(self):
         first = report("Mélodie confirms data breach after group claims responsibility", "regionalnews.example")
