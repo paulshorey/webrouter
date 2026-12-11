@@ -131,6 +131,28 @@ reviewed counts. Rows without a label stay unresolved, a repeated valid `event_i
 once, and precision appears only when every row is reviewed. Use the same rules for every
 run, and hide which run a row came from while you review, where you can.
 
+## Cyber incident news example
+
+Run `uv run cyber_news.py` for a seven-day snapshot of public reporting about
+cyber incidents. `--days 1` collects a shorter window. The collector uses six
+publisher and CERT feeds and the pinned WebRouter's `call_vendor()` routes for
+GDELT, Hacker News, and CISA's Known Exploited Vulnerabilities catalog. If GDELT
+fails, WebRouter uses a keyless Exa search as a fallback. These routes require
+no account or API key.
+
+Each run writes a new directory under `results/` containing `report.md` and
+`incidents.json`. Pass `--output-root` to store runs elsewhere. The JSON includes
+article links, date types, which routes found each URL, source failures, and
+unmatched social leads. A source can fail while the remaining sources finish.
+
+An event's coverage score counts distinct credited publishers. The collector
+collapses identical normalized headlines within an event as probable copies and
+records the outlet count before that collapse. Related events and syndicated
+articles with different headlines can still be split or overcounted. Statuses are
+inferred from headlines and feed summaries. CISA KEV matches add context for a
+referenced CVE, while the event outcome comes from the reporting. Review the
+linked evidence before relying on a score or status.
+
 ## Links
 
 - WebRouter: https://github.com/Nimbleway/webrouter

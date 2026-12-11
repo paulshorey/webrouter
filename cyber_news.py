@@ -1,0 +1,459 @@
+"""Collect and score public cyber incident reporting through keyless sources."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+import html
+import json
+from pathlib import Path
+import re
+import tempfile
+import time
+import unicodedata
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from xml.etree import ElementTree as ET
+
+import httpx
+from web_router import WebRouter
+from web_router.exceptions import ProviderError
+
+
+FEEDS = {
+    "The Record": "https://therecord.media/feed",
+    "KrebsOnSecurity": "https://krebsonsecurity.com/feed/",
+    "Infosecurity Magazine": "https://www.infosecurity-magazine.com/rss/news/",
+    "CERT-FR": "https://cert.cyber.gouv.fr/feed/",
+    "CERT-EU": "https://cert.europa.eu/publications/security-advisories-rss",
+    "JPCERT/CC": "https://www.jpcert.or.jp/rss/jpcert.rdf",
+}
+GDELT_QUERY = ('(ransomware OR "data breach" OR cyberattack OR "cyber attack" OR '
+               '"exploited in the wild" OR "attempted intrusion" OR "blocked attack")')
+KEV_URL = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+
+CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+ATTEMPT = re.compile(
+    r"\b(?:attack|exploit|intrusion|phishing) attempts?\b|\battempt(?:ed|s)? to\b|"
+    r"\b(?:attempted|blocked|foiled|thwarted)\b[^.]{0,50}\b(?:attack|intrusion|breach|phishing)\b|"
+    r"tentative[s]? d['’](?:intrusion|exploitation)|tentativas? de (?:ataque|invas[aã]o)|"
+    r"intentos? de (?:ataque|intrusi[oó]n)|攻撃の試み|攻撃を阻止", re.IGNORECASE,
+)
+EXPLOITATION = re.compile(
+    r"\b(?:actively exploited|active exploitation|exploited in the wild|exploitation in the wild)\b|"
+    r"\b(?:attackers|hackers|threat actors) (?:have )?exploit(?:s|ed|ing)?\b|"
+    r"exploitation active|activement exploit[ée]|explora(?:ç[aã]o|da) ativa|"
+    r"explotaci[oó]n activa|悪用を確認|悪用されている", re.IGNORECASE,
+)
+COMPROMISE = re.compile(
+    r"\b(?:data (?:breach|theft|leak)|security breach|unauthori[sz]ed access|"
+    r"stolen (?:data|records)|data (?:was |were )?(?:stolen|exposed|leaked)|"
+    r"hit by ransomware|compromised accounts?)\b|"
+    r"fuite de donn[ée]es|vol de donn[ée]es|vazamento de dados|filtraci[oó]n de datos|"
+    r"情報漏[え洩]い?|不正アクセス", re.IGNORECASE,
+)
+POSSIBLE_INCIDENT = re.compile(
+    r"\b(?:cyber[- ]?attacks?|cyber(?:security)? incidents?|ransomware|"
+    r"phishing campaign|hackers? (?:breach|hit|claim)|hacked|DDoS)\b|"
+    r"cyberattaque|rançongiciel|ciberataque|サイバー攻撃|ランサムウェア", re.IGNORECASE,
+)
+HEDGED = re.compile(
+    r"\b(?:claim(?:s|ed)?|alleg(?:edly|ed)|suspect(?:ed|s)?|possible|potential|"
+    r"denies|denied|no evidence|no sign|fake (?:breach|claim)|hoax)\b|présum[ée]|soupçonn[ée]|"
+    r"supuesta|suposto|と主張|可能性", re.IGNORECASE,
+)
+STOP_WORDS = set((
+    "a an and are as at be by for from has have in is it its of on or s that the to was were will with "
+    "after amid during into over via und les des une avec pour dans sur los las del de dos das em"
+).split())
+GENERIC_WORDS = set((
+    "attack attacked attacks breach breaches breached confirmed confirms compromise compromised cyber "
+    "cyberattack cyberattacks cybersecurity data disclosed discloses exploit exploitation hackers hacked "
+    "incident incidents leak leaked millions new phishing ransomware report reports security stolen hit by"
+).split())
+SUBJECT = re.compile(
+    r"^(?P<name>[\w&’'. -]{2,65}?)\s+(?i:(?:says|confirms?|reports?|discloses?|disclosed|"
+    r"reveals?|suffers?|hit|halts?|takes?|has taken|probes?|investigates?|website\s+offline|cyber[- ]?attack))\b"
+)
+ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)
+ROUNDUP = re.compile(
+    r"\b(?:attacks?|incidents?|payments?)\s+(?:up|down|rise|fall|surge)\s+\d|"
+    r"\b(?:tracking (?:cyberattacks|cyber attacks|breaches)|breaches digest|"
+    r"(?:news|attacks) (?:today|from the past week)|security briefings)\b", re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Article:
+    title: str
+    url: str
+    publisher: str
+    publisher_id: str
+    date: datetime
+    date_kind: str
+    route: str
+    status: str
+    cves: tuple[str, ...] = ()
+    subjects: tuple[str, ...] = ()
+    source_country: str | None = None
+    language: str | None = None
+
+
+def parse_date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    for parser in (datetime.fromisoformat, parsedate_to_datetime, gdelt_date):
+        try:
+            parsed = parser(value)
+            return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC)
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return None
+
+
+def gdelt_date(value: str) -> datetime:
+    return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+
+
+def canonical_url(value: str) -> str:
+    try:
+        url = urlsplit(value.strip())
+        if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password:
+            return ""
+    except ValueError:
+        return ""
+    query = sorted((name, val) for name, val in parse_qsl(url.query, keep_blank_values=True)
+                   if not name.lower().startswith("utm_") and name.lower() not in {"fbclid", "gclid"})
+    return urlunsplit((url.scheme, url.netloc.lower(), url.path or "/", urlencode(query), ""))
+
+
+def publisher_id(url: str) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
+FEED_PUBLISHERS = {publisher_id(url): label for label, url in FEEDS.items()}
+
+
+def clean_text(value: str) -> str:
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", value)).split())
+
+
+def incident_status(title: str, summary: str) -> str | None:
+    if ROUNDUP.search(title):
+        return None
+    initial_clause = re.split(r"\s+(?:after|as|amid)\s+", title, maxsplit=1, flags=re.IGNORECASE)[0]
+    if HEDGED.search(initial_clause):
+        return "unverified" if any(pattern.search(title) for pattern in
+                                   (ATTEMPT, EXPLOITATION, COMPROMISE, POSSIBLE_INCIDENT)) else None
+    if ATTEMPT.search(title):
+        return "reported_attempt"
+    if COMPROMISE.search(title):
+        return "reported_compromise"
+    if EXPLOITATION.search(title):
+        return "observed_exploitation"
+    if not POSSIBLE_INCIDENT.search(title) and not EXPLOITATION.search(summary):
+        return None
+    if COMPROMISE.search(summary) and re.search(r"\bconfirm(?:s|ed)\b", summary, re.IGNORECASE):
+        return "reported_compromise"
+    if HEDGED.search(summary):
+        return "unverified"
+    if EXPLOITATION.search(summary):
+        return "observed_exploitation"
+    return "incident_reported"
+
+
+def named_subjects(*texts: str) -> tuple[str, ...]:
+    subjects = set()
+    for text in texts:
+        match = SUBJECT.match(text)
+        if not match:
+            continue
+        name = match["name"]
+        if not name[0].isupper() or name.casefold().startswith(("the ", "a ", "an ", "major ")):
+            continue
+        words = title_words(name)
+        words = [word for word in words if word not in {"group", "inc", "ltd", "corp"}]
+        if words and set(words) - GENERIC_WORDS:
+            latin = unicodedata.normalize("NFKD", " ".join(words))
+            subjects.add("".join(char for char in latin if not unicodedata.combining(char)))
+    return tuple(sorted(subjects))
+
+
+def article(title: str, url: str, date: datetime | None, route: str, date_kind: str,
+            summary: str = "", *, source_country: str | None = None, language: str | None = None) -> Article | None:
+    title = clean_text(title)
+    summary = clean_text(summary)
+    url = canonical_url(url)
+    status = incident_status(title, summary)
+    if not (title and url and date and status):
+        return None
+    domain = publisher_id(url)
+    cves = tuple(sorted({match.upper() for match in CVE.findall(f"{title} {summary}")}))
+    return Article(title, url, FEED_PUBLISHERS.get(domain, domain), domain, date, date_kind,
+                   route, status, cves, named_subjects(title, summary), source_country, language)
+
+
+def parse_feed(payload: bytes, label: str) -> list[Article]:
+    root = ET.fromstring(payload)
+    records = []
+    for item in root.iter():
+        if item.tag.rsplit("}", 1)[-1] not in {"item", "entry"}:
+            continue
+        fields = {}
+        for child in item:
+            name = child.tag.rsplit("}", 1)[-1]
+            if name == "link" and child.get("rel", "alternate") != "alternate":
+                continue
+            fields.setdefault(name, child.get("href") or "".join(child.itertext()).strip())
+        published = fields.get("pubDate") or fields.get("published") or fields.get("date")
+        result = article(fields.get("title", ""), fields.get("link", ""),
+                         parse_date(published or fields.get("updated")), f"RSS · {label}",
+                         "published" if published else "updated",
+                         fields.get("description") or fields.get("summary") or "")
+        if result:
+            records.append(result)
+    return records
+
+
+def fetch_feed(label: str, url: str) -> list[Article]:
+    headers = {"User-Agent": "WebRouter-Workshop-CyberNews/1.0"}
+    with httpx.stream("GET", url, headers=headers, timeout=15, follow_redirects=True) as response:
+        response.raise_for_status()
+        payload = bytearray()
+        for chunk in response.iter_bytes():
+            payload.extend(chunk)
+            if len(payload) > 2_000_000:
+                raise ValueError("feed exceeded 2 MB")
+    return parse_feed(payload, label)
+
+
+def fetch_gdelt(days: int) -> list[Article]:
+    params = {"query": GDELT_QUERY, "mode": "artlist", "format": "json",
+              "timespan": f"{days}d", "maxrecords": 100, "sort": "DateDesc"}
+    with WebRouter() as router:
+        try:
+            result = router.call_vendor("gdelt.doc.articles", params)
+        except ProviderError as exc:
+            if "HTTP 429" not in str(exc):
+                raise
+            time.sleep(6)
+            result = router.call_vendor("gdelt.doc.articles", params)
+    records = []
+    for row in result.data.get("articles", []):
+        item = article(row.get("title") or "", row.get("url") or "", parse_date(row.get("seendate")),
+                       "GDELT", "indexed", source_country=row.get("sourcecountry"), language=row.get("language"))
+        if item:
+            records.append(item)
+    return records
+
+
+def fetch_search_fallback() -> list[Article]:
+    with WebRouter() as router:
+        response = router.search(
+            "recent public news reports worldwide about blocked hacking attempts, breaches, and ransomware incidents",
+            provider="exa-mcp", recency="week", max_results=20, timeout=20,
+        )
+    records = []
+    for row in response.results:
+        item = article(row.title, row.url, parse_date(str(row.published_date)) if row.published_date else None,
+                       "WebRouter · exa-mcp", "search_dated", row.description or "")
+        if item:
+            records.append(item)
+    return records
+
+
+def fetch_hn(cutoff: datetime) -> list[Article]:
+    with WebRouter() as router:
+        result = router.call_vendor("hn-algolia.search_by_date", {
+            "query": "ransomware", "tags": "story", "hitsPerPage": 30,
+            "numericFilters": f"created_at_i>={int(cutoff.timestamp())}",
+        })
+    records = []
+    for row in result.data.get("hits", []):
+        item = article(row.get("title") or "", row.get("url") or "", parse_date(row.get("created_at")),
+                       "Hacker News", "submitted")
+        if item:
+            records.append(item)
+    return records
+
+
+def fetch_kev() -> dict[str, dict]:
+    with WebRouter() as router:
+        result = router.call_vendor("cisa-kev.catalog.json")
+    return {row["cveID"]: {"date_added": row["dateAdded"], "source": KEV_URL}
+            for row in result.data["vulnerabilities"]}
+
+
+def title_words(title: str) -> list[str]:
+    normalized = unicodedata.normalize("NFKC", title).casefold()
+    return re.findall(r"[^\W_]+", normalized)
+
+
+def headline_key(item: Article) -> str:
+    return " ".join(title_words(item.title))
+
+
+def same_event(left: Article, right: Article) -> bool:
+    days_apart = abs(left.date - right.date)
+    if days_apart > timedelta(days=3):
+        return False
+    if headline_key(left) == headline_key(right):
+        return True
+    if left.cves and right.cves and not set(left.cves) & set(right.cves):
+        return False
+    left_types = set(ATTACK_TYPES.findall(left.title.casefold()))
+    right_types = set(ATTACK_TYPES.findall(right.title.casefold()))
+    if left_types and right_types and not left_types & right_types:
+        return False
+    if (days_apart <= timedelta(days=2) and set(left.subjects) & set(right.subjects)
+            and "observed_exploitation" not in (left.status, right.status)):
+        return True
+    if left.status != right.status:
+        return False
+    left_terms = set(title_words(left.title)) - STOP_WORDS
+    right_terms = set(title_words(right.title)) - STOP_WORDS
+    shared = left_terms & right_terms
+    specific = {word for word in shared - GENERIC_WORDS if len(word) > 2 and not word.isdigit()}
+    return len(specific) >= 3 and len(shared) / len(left_terms | right_terms) >= 0.5
+
+
+def coverage(articles: list[Article], kev: dict[str, dict]) -> list[dict]:
+    grouped = []
+    ordered = sorted(articles, key=lambda item: (item.date, item.publisher_id, item.url))
+    for item in ordered:
+        matches = [group for group in grouped if same_event(item, group[0])]
+        if len(matches) == 1:
+            matches[0].append(item)
+        else:
+            grouped.append([item])
+
+    incidents = []
+    for group in grouped:
+        credited = set()
+        headlines = set()
+        for item in sorted(group, key=lambda item: (item.date_kind != "published", item.date, item.url)):
+            key = headline_key(item)
+            if key not in headlines:
+                credited.add(item.publisher_id)
+                headlines.add(key)
+        cves = sorted({cve for item in group for cve in item.cves})
+        incidents.append({
+            "headline": group[0].title,
+            "first_source_date": group[0].date.isoformat(),
+            "latest_source_date": group[-1].date.isoformat(),
+            "coverage_score": len(credited),
+            "publisher_count": len({item.publisher_id for item in group}),
+            "credited_publishers": sorted(credited),
+            "statuses": sorted({item.status for item in group}),
+            "cves": cves,
+            "known_exploited": {cve: kev[cve] for cve in cves if cve in kev},
+            "articles": [article_json(item) for item in group],
+        })
+    return sorted(incidents, key=lambda row: (row["coverage_score"], row["latest_source_date"]), reverse=True)
+
+
+def article_json(item: Article) -> dict:
+    return {**asdict(item), "date": item.date.isoformat()}
+
+
+def collect(now: datetime, days: int) -> dict:
+    cutoff = now - timedelta(days=days)
+    routes, articles, leads, kev = {}, {}, [], {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        feeds = {f"RSS · {label}": pool.submit(fetch_feed, label, url) for label, url in FEEDS.items()}
+        jobs = {**feeds, "GDELT": pool.submit(fetch_gdelt, days), "Hacker News": pool.submit(fetch_hn, cutoff),
+                "CISA KEV": pool.submit(fetch_kev)}
+        for route, job in jobs.items():
+            try:
+                items = job.result()
+                if route == "CISA KEV":
+                    kev = items
+                    routes[route] = {"status": "ok", "catalog_entries": len(kev)}
+                    continue
+                recent = [item for item in items if cutoff <= item.date <= now]
+                routes[route] = {"status": "ok", "qualifying_records": len(recent)}
+                if route == "Hacker News":
+                    leads = recent
+                    continue
+                add_articles(articles, recent)
+            except Exception as exc:
+                routes[route] = source_error(exc)
+
+    if routes["GDELT"]["status"] == "error":
+        route = "WebRouter · exa-mcp"
+        try:
+            recent = [item for item in fetch_search_fallback() if cutoff <= item.date <= now]
+            routes[route] = {"status": "ok", "qualifying_records": len(recent)}
+            add_articles(articles, recent)
+        except Exception as exc:
+            routes[route] = source_error(exc)
+
+    for lead in leads:
+        if lead.url in articles:
+            articles[lead.url]["discovered_via"].add(lead.route)
+    incidents = coverage([entry["article"] for entry in articles.values()], kev)
+    for incident in incidents:
+        for item in incident["articles"]:
+            item["discovered_via"] = sorted(articles[item["url"]]["discovered_via"])
+    return {"window": {"start": cutoff.isoformat(), "end": now.isoformat()}, "routes": routes,
+            "incidents": incidents, "unmatched_social_leads": [article_json(lead) for lead in leads
+                                                               if lead.url not in articles]}
+
+
+def add_articles(entries: dict, articles: list[Article]) -> None:
+    for item in articles:
+        entry = entries.setdefault(item.url, {"article": item, "discovered_via": set()})
+        entry["discovered_via"].add(item.route)
+
+
+def source_error(exc: Exception) -> dict:
+    error = str(exc).splitlines()[0] if str(exc).splitlines() else ""
+    return {"status": "error", "error": f"{type(exc).__name__}: {error}"[:350]}
+
+
+def write_report(report: dict, directory: Path) -> None:
+    (directory / "incidents.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    counts = Counter(row["coverage_score"] for row in report["incidents"])
+    window = report["window"]
+    lines = ["# Public cyber incident reports", "",
+             f"UTC collection window {window['start']} to {window['end']}.", "",
+             f"{len(report['incidents'])} candidate events from public reports. "
+             f"{sum(count for score, count in counts.items() if score > 1)} have multiple credited sources.", "",
+             "Coverage counts distinct publishers after collapsing identical headlines. "
+             "Event matches and outcomes are provisional and based on headlines and feed summaries.", "",
+             "| Score | Report | Status |", "| ---: | --- | --- |"]
+    for row in report["incidents"]:
+        primary = row["articles"][0]
+        title = html.escape(primary["title"], quote=False)
+        title = title.replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
+        url = primary["url"].replace("<", "%3C").replace(">", "%3E").replace("|", "%7C")
+        statuses = ", ".join(status.replace("_", " ") for status in row["statuses"])
+        lines.append(f"| {row['coverage_score']} | [{title}](<{url}>) | {statuses} |")
+    lines.extend(["", "## Source intake", ""])
+    for route, status in report["routes"].items():
+        count = status.get("qualifying_records", status.get("catalog_entries"))
+        summary = f"{count} records" if status["status"] == "ok" else status["error"].splitlines()[0]
+        lines.append(f"- {route} · {summary}")
+    lines.extend(["", f"Unmatched Hacker News leads: {len(report['unmatched_social_leads'])}. "
+                  "The JSON includes all article links, discovery routes, and available CISA KEV context.", ""])
+    (directory / "report.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--days", type=int, choices=range(1, 31), default=7, metavar="1–30")
+    parser.add_argument("--output-root", type=Path, default=Path(__file__).resolve().parent / "results")
+    args = parser.parse_args()
+    report = collect(datetime.now(UTC), args.days)
+    args.output_root.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="cyber-news-", dir=args.output_root.resolve()))
+    write_report(report, directory)
+    print(f"{len(report['incidents'])} candidate events; report at {directory / 'report.md'}")
+    return 0 if report["incidents"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
