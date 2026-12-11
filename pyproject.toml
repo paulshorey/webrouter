@@ -5,6 +5,7 @@ description = "AI Dev NYC workshop: give your agent a web router"
 requires-python = ">=3.11"
 dependencies = [
     "anthropic>=2.12",
+    "httpx>=0.28,<1",
     "webrouter[search,extract]==0.14.0",
 ]
 

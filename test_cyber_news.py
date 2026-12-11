@@ -1,0 +1,124 @@
+from datetime import UTC, datetime
+import unittest
+from unittest.mock import Mock, patch
+
+from cyber_news import article, canonical_url, coverage, fetch_search_fallback, incident_status, parse_feed
+
+
+DATE = datetime(2026, 12, 10, tzinfo=UTC)
+
+
+def report(title: str, host: str, path: str = "article"):
+    return article(title, f"https://{host}/{path}", DATE, "test", "published")
+
+
+class CoverageTests(unittest.TestCase):
+    def test_collapses_copies_and_counts_additional_publisher_once(self):
+        original = "North Valley Hospital reports ransomware attack"
+        followup = "North Valley Hospital ransomware attack disrupts appointments"
+        incidents = coverage([
+            report(original, "northvalley.example"),
+            report(original, "reprints.example"),
+            report(followup, "regionalnews.example"),
+            report(followup, "regionalnews.example", "another-edition"),
+        ], {})
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["coverage_score"], 2)
+        self.assertEqual(incidents[0]["publisher_count"], 3)
+        self.assertEqual(incidents[0]["credited_publishers"], ["northvalley.example", "regionalnews.example"])
+
+    def test_distinct_incidents_stay_apart_even_with_the_same_cve(self):
+        cve = "CVE-2026-12345"
+        incidents = coverage([
+            report(f"Oak Pharmacy reports data breach linked to widely exploited {cve}", "oak.example"),
+            report(f"Elm University reports data breach linked to widely exploited {cve}", "elm.example"),
+        ], {cve: {"date_added": "2026-12-08"}})
+        self.assertEqual(len(incidents), 2)
+        for incident in incidents:
+            self.assertEqual(incident["coverage_score"], 1)
+            self.assertEqual(incident["statuses"], ["reported_compromise"])
+            self.assertIn(cve, incident["known_exploited"])
+
+    def test_generic_headline_cannot_bridge_explicitly_different_victims(self):
+        event = "data breach linked to widely exploited CVE-2026-12345"
+        incidents = coverage([
+            report(f"Report details {event}", "a.example"),
+            report(f"Oak Pharmacy reports {event}", "b.example"),
+            report(f"Elm University reports {event}", "c.example"),
+        ], {})
+        linked = [item["subjects"] for incident in incidents for item in incident["articles"]
+                  if incident["coverage_score"] > 1]
+        self.assertEqual([incident["coverage_score"] for incident in incidents], [2, 1])
+        self.assertEqual(linked, [(), ("oak pharmacy",)])
+
+    def test_claims_and_attempts_have_explicit_statuses(self):
+        self.assertEqual(incident_status("Group claims ransomware attack on hospital", ""), "unverified")
+        self.assertEqual(incident_status("Hospital blocked attempted ransomware attack", ""), "reported_attempt")
+        self.assertEqual(incident_status("Hackers attempted to sell data stolen from hospital", ""),
+                         "reported_compromise")
+        self.assertEqual(incident_status("Vendor says bug is actively exploited", ""), "reported_exploitation")
+        self.assertEqual(incident_status("Hospital reports ransomware attack", ""), "incident_reported")
+        self.assertIsNone(incident_status("Vendor fixes critical vulnerability in update", ""))
+        self.assertIsNone(incident_status("From Alpha to Beta: tracking cyberattacks and outages", ""))
+        self.assertIsNone(incident_status("North Star cyberattack: Two hackings in two weeks", ""))
+
+    def test_denial_or_uncertainty_takes_precedence(self):
+        self.assertEqual(incident_status("Vendor says bug is not actively exploited", ""), "unverified")
+        self.assertEqual(incident_status("Health system says no customer data was stolen", ""), "unverified")
+        self.assertEqual(incident_status("Hospital confirms cyber incident", "It confirmed an outage and is "
+                                        "investigating whether data was exposed."), "unverified")
+
+    def test_blocked_attempt_does_not_inflate_coverage_of_confirmed_breach(self):
+        incidents = coverage([
+            report("North Valley Hospital reports phishing attempt", "wire.example"),
+            report("North Valley Hospital confirms data breach", "regionalnews.example"),
+        ], {})
+        self.assertEqual([incident["coverage_score"] for incident in incidents], [1, 1])
+
+    @patch("cyber_news.WebRouter")
+    def test_fallback_uses_a_window_that_covers_the_requested_days(self, router_class):
+        router = router_class.return_value.__enter__.return_value
+        router.search.return_value = Mock(results=[])
+        for days, recency in ((1, "day"), (7, "week"), (8, "month")):
+            with self.subTest(days=days):
+                self.assertEqual(fetch_search_fallback(days), [])
+                self.assertEqual(router.search.call_args.kwargs["recency"], recency)
+
+    @patch("cyber_news.WebRouter")
+    def test_search_provider_roundup_is_not_credited_as_a_publisher(self, router_class):
+        router = router_class.return_value.__enter__.return_value
+        router.search.return_value = Mock(results=[
+            Mock(title="North Valley Hospital confirms data breach and 9 more stories",
+                 url="https://exa.ai/library/news/stories?ids=1", published_date=DATE, description=""),
+            Mock(title="North Valley Hospital confirms data breach",
+                 url="https://wire.example/news/hospital", published_date=DATE, description=""),
+        ])
+        self.assertEqual([item.publisher_id for item in fetch_search_fallback(7)], ["wire.example"])
+
+    def test_same_organization_can_appear_under_different_headlines(self):
+        first = report("Mélodie confirms data breach after group claims responsibility", "regionalnews.example")
+        second = report("Melodie discloses cyber incident involving employee records", "press.example")
+        other = report("Another Company discloses cyber incident involving patient records", "localnews.example")
+        incidents = coverage([first, second, other], {})
+        self.assertEqual([incident["coverage_score"] for incident in incidents], [2, 1])
+        self.assertEqual(incidents[0]["statuses"], ["incident_reported", "reported_compromise"])
+
+    def test_url_canonicalization_preserves_case_and_content_parameters(self):
+        self.assertEqual(canonical_url("https://Example.org/Case?utm_medium=rss&id=A#section"),
+                         "https://example.org/Case?id=A")
+        self.assertEqual(canonical_url("javascript:alert(1)"), "")
+
+    def test_rdf_feed_uses_namespaced_publication_date(self):
+        payload = b'''<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+            xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <item><title>Hospital reports data breach</title><link>https://example.org/a</link>
+            <dc:date>2026-12-10T00:00:00Z</dc:date></item>
+        </rdf:RDF>'''
+        items = parse_feed(payload, "Test feed")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].date, DATE)
+        self.assertEqual(items[0].date_kind, "published")
+
+
+if __name__ == "__main__":
+    unittest.main()
