@@ -1,0 +1,106 @@
+{
+  "center": [29.7604, -95.3698],
+  "radius_miles": 30,
+  "overpass": [
+    "https://ovp.dresel.systems/api-na/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass-api.de/api/interpreter"
+  ],
+  "venue_layers": [
+    {
+      "name": "City of Houston Community Centers",
+      "url": "https://mycity2.houstontx.gov/gisweb02/rest/services/HoustonMap/Neighborhood/MapServer/8",
+      "category": "community center",
+      "name_field": "NAME"
+    },
+    {
+      "name": "City of Houston Libraries",
+      "url": "https://mycity2.houstontx.gov/gisweb02/rest/services/HoustonMap/Neighborhood/MapServer/12",
+      "category": "library",
+      "name_field": "LIBRARY"
+    }
+  ],
+  "sources": [
+    {
+      "name": "Discovery Green",
+      "url": "https://www.discoverygreen.com/upcoming-events/",
+      "detail_pattern": "^/event/",
+      "venue": {"name": "Discovery Green", "address": "1500 McKinney Street", "website": "https://www.discoverygreen.com/", "category": "park"}
+    },
+    {
+      "name": "MATCH",
+      "url": "https://matchouston.org/calendar/list",
+      "detail_pattern": "^/events/[0-9]{4}/",
+      "virtual_locations": ["Virtual Event"],
+      "onsite_rooms": ["Gallery", "Matchbox 1", "Matchbox 2", "Matchbox 3", "Matchbox 4"],
+      "venue": {"name": "MATCH", "address": "3400 Main Street", "website": "https://matchouston.org/", "category": "performing arts"}
+    },
+    {
+      "name": "Houston Arboretum",
+      "url": "https://houstonarboretum.org/events/list/",
+      "detail_pattern": "^/event/",
+      "venue": {"name": "Houston Arboretum & Nature Center", "address": "4501 Woodway Drive", "website": "https://houstonarboretum.org/", "category": "nature center"}
+    },
+    {
+      "name": "Contemporary Arts Museum Houston",
+      "url": "https://camh.org/event-calendar/",
+      "detail_pattern": "^/event/",
+      "venue": {"name": "Contemporary Arts Museum Houston", "address": "5216 Montrose Boulevard", "website": "https://camh.org/", "category": "museum"}
+    },
+    {
+      "name": "Houston Public Library subscription",
+      "url": "https://calendar.houstonlibrary.org/ical_subscribe.php?src=p&cid=15272",
+      "type": "ical"
+    },
+    {
+      "name": "Houston Public Library calendar",
+      "url": "https://calendar.houstonlibrary.org/calendar/events",
+      "detail_pattern": "^/event/[0-9]+"
+    },
+    {
+      "name": "McGonigel’s Mucky Duck",
+      "url": "https://www.mcgonigels.com/Shows/",
+      "detail_pattern": "^/shows/",
+      "venue": {"name": "McGonigel’s Mucky Duck", "address": "2425 Norfolk Street", "website": "https://www.mcgonigels.com/", "category": "live music"}
+    },
+    {
+      "name": "White Oak Music Hall",
+      "url": "https://whiteoakmusichall.com/",
+      "listing": "ticketweb",
+      "venue": {"name": "White Oak Music Hall", "address": "2915 North Main Street", "website": "https://whiteoakmusichall.com/", "category": "live music"}
+    },
+    {
+      "name": "Houston Symphony",
+      "url": "https://houstonsymphony.org/performance-calendar/",
+      "detail_pattern": "^/(tickets/concerts|concerts|event)/"
+    },
+    {
+      "name": "Performing Arts Houston",
+      "url": "https://performingartshouston.org/events/",
+      "detail_pattern": "^/event/"
+    },
+    {
+      "name": "Downtown Houston+",
+      "url": "https://downtownhouston.org/calendar",
+      "detail_pattern": "^/(calendar|event)/[^/]+/?$"
+    },
+    {
+      "name": "Visit Houston",
+      "url": "https://www.visithoustontexas.com/events/",
+      "detail_pattern": "^/event/[^/]+/[0-9]+/?$",
+      "official": false
+    },
+    {
+      "name": "Archway Gallery",
+      "url": "https://www.archwaygallery.com/music--dance--literary.html",
+      "venue": {"name": "Archway Gallery", "address": "2305 Dunlavy Street", "website": "https://www.archwaygallery.com/", "category": "gallery"}
+    }
+  ],
+  "search_queries": [
+    "Houston concerts comedy performances independent venue calendar Heights Montrose Midtown",
+    "Houston gallery openings art workshops cultural center calendar East End Third Ward",
+    "Houston free events library parks community center public calendar Southwest Houston",
+    "Houston food pop-ups markets festivals venue event calendar public schedule",
+    "Houston organizer calendar meetups public events Luma Eventbrite Meetup Houston"
+  ]
+}
