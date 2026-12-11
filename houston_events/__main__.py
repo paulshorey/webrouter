@@ -14,7 +14,7 @@ from uuid import uuid4
 from common import RESULTS
 
 from .records import HOUSTON, SourceResult, build_catalog, in_window, point, public_url
-from .sources import calendar_source, hostname, many, municipal_venues, osm_source, ticketmaster_source, web_search
+from .sources import calendar_source, many, municipal_venues, osm_source, ticketmaster_source, web_search
 
 DEFAULT_CONFIG = Path(__file__).with_name("houston.json")
 
@@ -36,8 +36,6 @@ def options():
     parser.add_argument("--ticketmaster-pages", type=positive, default=8, choices=range(1, 11))
     parser.add_argument("--search-results", type=positive, default=8)
     parser.add_argument("--search-provider", action="append", choices=["exa-mcp", "parallel-mcp", "you-mcp"])
-    parser.add_argument("--venue-calendars", type=int, default=8,
-                        help="number of additional OpenStreetMap venue websites to check, 0 disables")
     parser.add_argument("--workers", type=positive, default=6)
     parser.add_argument("--timeout", type=positive, default=12)
     parser.add_argument("--browser", action="store_true", help="try local Chromium on eligible calendars")
@@ -46,8 +44,6 @@ def options():
     parser.add_argument("--skip-ticketmaster", action="store_true")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    if args.venue_calendars < 0:
-        parser.error("--venue-calendars must be zero or positive")
     try:
         config = json.loads(args.config.read_text())
         if not point(*config["center"]) or not 0 < config["radius_miles"] <= 100:
@@ -79,28 +75,6 @@ def in_radius(pair, center, radius):
     return 3958.76 * 2 * math.asin(min(1, math.sqrt(a))) <= radius
 
 
-def venue_calendars(osm: SourceResult, config: dict, limit: int):
-    seen = {hostname(source["url"]) for source in config["sources"]}
-    if not limit:
-        return [], False
-    candidates = sorted(osm.venues, key=lambda row: row[0].name.casefold())
-    found = []
-    for venue, _ in candidates:
-        if not venue.website or (host := hostname(venue.website)) in seen:
-            continue
-        if len(found) == limit:
-            return found, True
-        seen.add(host)
-        found.append({
-            "name": f"Venue: {venue.name}", "url": venue.website, "city": venue.city,
-            "detail_pattern": r"/(?:event|events|calendar|shows|upcoming-events)(?:/|$)",
-            "discovered": True,
-            "venue": {"name": venue.name, "address": venue.address, "website": venue.website,
-                      "category": venue.category, "coordinates": venue.coordinates},
-        })
-    return found, False
-
-
 def execute(args, config, end):
     start = args.start
     results = []
@@ -121,7 +95,10 @@ def execute(args, config, end):
         jobs = [pool.submit(collect, read_calendar, src["name"], src) for src in config["sources"]]
         jobs.extend(pool.submit(collect, municipal_venues, src["name"], src, args.timeout)
                     for src in config.get("venue_layers", []))
-        osm = None if args.skip_osm else pool.submit(collect, osm_source, "OpenStreetMap", config, args.timeout)
+        if args.skip_osm:
+            results.append(SourceResult("OpenStreetMap", status="skipped_by_request"))
+        else:
+            jobs.append(pool.submit(collect, osm_source, "OpenStreetMap", config, args.timeout))
         if not args.skip_ticketmaster and os.environ.get("TICKETMASTER_API_KEY"):
             jobs.append(pool.submit(collect, ticketmaster_source, "Ticketmaster",
                                     config, start, end, args.ticketmaster_pages))
@@ -134,15 +111,6 @@ def execute(args, config, end):
                     jobs.append(pool.submit(collect, web_search, f"Search via {provider}",
                                             f"{query}. Look for calendars or events {start} through {end - timedelta(days=1)}.",
                                             provider, args.timeout, args.search_results))
-        if osm:
-            osm_result = osm.result()
-            results.append(osm_result)
-            sources, truncated = venue_calendars(osm_result, config, args.venue_calendars)
-            jobs.extend(pool.submit(collect, read_calendar, src["name"], src) for src in sources)
-            if truncated:
-                results.append(SourceResult("Discovered venue calendars", status="capped", truncated=True))
-        else:
-            results.append(SourceResult("OpenStreetMap", status="skipped_by_request"))
         results.extend(job.result() for job in jobs)
 
     outside_radius = 0
@@ -155,6 +123,11 @@ def execute(args, config, end):
                 selected.append(event)
         result.events = selected
         result.venues = [row for row in result.venues if in_radius(row[0].coordinates, config["center"], config["radius_miles"])]
+        result.leads.extend(
+            {"source": evidence.source, "url": venue.website, "title": venue.name, "kind": "mapped_venue_website",
+             "osm_url": evidence.url}
+            for venue, evidence in result.venues if evidence.method == "overpass" and venue.website
+        )
     return results, outside_radius
 
 

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import math
 import re
-import socket
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, time, timezone
@@ -19,7 +17,7 @@ from bs4 import BeautifulSoup
 from icalendar import Calendar
 from web_router import WebRouter
 
-from .records import HOUSTON, Event, Evidence, SourceResult, Venue, clean, observed_time, point, public_url
+from .records import HOUSTON, Event, Evidence, SourceResult, Venue, address_key, clean, in_window, norm, observed_time, point, public_url
 
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -64,20 +62,28 @@ def types(node: dict) -> list[str]:
     return [t.rsplit("/", 1)[-1].rsplit(":", 1)[-1] for t in many(node.get("@type")) if isinstance(t, str)]
 
 
-def location(node: dict, fallback: Venue | None, page_url: str) -> Venue | None:
-    name = clean(node.get("name")) or (fallback.name if fallback else "")
+def location(node: dict, fallback: Venue | None, page_url: str, onsite_rooms: frozenset[str]) -> Venue | None:
+    name = clean(node.get("name"))
     address = node.get("address")
     address = address if isinstance(address, dict) else {"streetAddress": address}
-    if not name:
-        name = clean(address.get("streetAddress"))
-    if not name:
-        return None
+    street = clean(address.get("streetAddress"))
+    city = clean(address.get("addressLocality"))
+    website = public_url(node.get("url"), page_url)
     geo = node.get("geo") if isinstance(node.get("geo"), dict) else {}
     coordinates = point(geo.get("latitude"), geo.get("longitude"))
+    if not node:
+        return fallback
+    if fallback:
+        same_name = name and (norm(name) == norm(fallback.name) or norm(name) in onsite_rooms)
+        same_street = street and address_key(street) == address_key(fallback.address)
+        no_conflict = (not street or not fallback.address or same_street) and (
+            not city or not fallback.city or norm(city) == norm(fallback.city))
+        if not (no_conflict and (same_name or same_street)):
+            fallback = None
     fallback = fallback or Venue("")
-    return Venue(name, clean(address.get("streetAddress")) or fallback.address,
-                 clean(address.get("addressLocality")) or fallback.city,
-                 public_url(node.get("url"), page_url) or fallback.website,
+    if not (name := name or fallback.name or street):
+        return None
+    return Venue(name, street or fallback.address, city or fallback.city, website or fallback.website,
                  fallback.category, coordinates or fallback.coordinates)
 
 
@@ -115,7 +121,7 @@ def ticketweb_listing(soup, evidence: Evidence, fallback: Venue, default_city: s
 
 
 def parse_html(html: bytes | str, page_url: str, evidence: Evidence, fallback: Venue | None, default_city: str,
-               listing: str = ""):
+               listing: str = "", virtual_locations: tuple[str, ...] = (), onsite_rooms: tuple[str, ...] = ()):
     soup = BeautifulSoup(html, "html.parser")
     nodes = []
     for script in soup.select('script[type="application/ld+json"]'):
@@ -128,6 +134,8 @@ def parse_html(html: bytes | str, page_url: str, evidence: Evidence, fallback: V
         node_id = clean(node.get("@id"))
         if node_id and (node_id not in refs or len(node) > len(refs[node_id])):
             refs[node_id] = node
+    virtual_names = {norm(name) for name in virtual_locations}
+    room_names = frozenset(norm(name) for name in onsite_rooms)
     events = []
     for node in nodes:
         if not any(t.endswith("Event") for t in types(node)):
@@ -136,15 +144,22 @@ def parse_html(html: bytes | str, page_url: str, evidence: Evidence, fallback: V
         start = observed_time(clean(node.get("startDate")))
         if not title or not start:
             continue
-        locations = [refs.get(clean(n.get("@id")), n) if len(n) == 1 else n
-                     for n in many(node.get("location")) if isinstance(n, dict)]
-        online = any("VirtualLocation" in types(n) for n in locations) or "OnlineEventAttendanceMode" in clean(
-            node.get("eventAttendanceMode"))
-        physical = next((n for n in locations if "VirtualLocation" not in types(n)), {})
-        if online and not physical:
+        locations = []
+        for place in many(node.get("location")):
+            if isinstance(place, dict):
+                locations.append(refs.get(clean(place.get("@id")), place) if len(place) == 1 else place)
+            elif place_name := clean(place):
+                locations.append({"name": place_name})
+        physical = [n for n in locations if "VirtualLocation" not in types(n)
+                    and norm(clean(n.get("name"))) not in virtual_names]
+        attendance = clean(node.get("eventAttendanceMode")).rsplit("/", 1)[-1]
+        source_status = clean(node.get("eventStatus")).rsplit("/", 1)[-1]
+        online_only = attendance == "OnlineEventAttendanceMode" or source_status == "EventMovedOnline"
+        online = online_only or attendance == "MixedEventAttendanceMode" or len(physical) < len(locations)
+        if online_only or (online and not physical):
             venue = None
         else:
-            venue = location(physical, fallback, page_url)
+            venue = location(physical[0] if physical else {}, fallback, page_url, room_names)
             if venue and not venue.city:
                 venue = replace(venue, city=default_city)
         url = public_url(node.get("url"), page_url) or page_url
@@ -163,8 +178,8 @@ def parse_html(html: bytes | str, page_url: str, evidence: Evidence, fallback: V
         status = {
             "EventScheduled": "scheduled", "EventCancelled": "cancelled", "EventPostponed": "postponed",
             "EventRescheduled": "rescheduled", "EventMovedOnline": "moved_online",
-        }.get(clean(node.get("eventStatus")).rsplit("/", 1)[-1], "")
-        source = replace(evidence, url=url, external_id=clean(node.get("@id")))
+        }.get(source_status, "")
+        source = replace(evidence, external_id=clean(node.get("@id")))
         events.append(Event(title, start, observed_time(clean(node.get("endDate"))), venue, source,
                             status, url, ticket_url, free, online))
     if listing == "ticketweb" and fallback:
@@ -231,16 +246,11 @@ def calendar_source(source: dict, start: date, end: date, timeout: float, page_l
     detail_pattern = re.compile(source.get("detail_pattern", r"(?!)"))
     links: list[str] = []
     parsed = False
-    discovered = source.get("discovered", False)
-    if discovered:
-        addresses = socket.getaddrinfo(urlsplit(url).hostname, None, type=socket.SOCK_STREAM)
-        if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
-            raise ValueError("Discovered venue does not resolve to a public address")
-        browser_enabled = False
 
     def collect(raw, page, method):
         events, targets = parse_html(raw, page, replace(evidence, url=page, method=method),
-                                     default_venue, default_city, source.get("listing", ""))
+                                     default_venue, default_city, source.get("listing", ""),
+                                     source.get("virtual_locations", ()), source.get("onsite_rooms", ()))
         result.events.extend(events)
         links.extend(target for target in targets if hostname(target) == hostname(url)
                      and detail_pattern.search(urlsplit(target).path))
@@ -284,6 +294,8 @@ def calendar_source(source: dict, start: date, end: date, timeout: float, page_l
         result.leads.append({"source": result.source, "url": url, "kind": "calendar_needs_adapter"})
     elif result.failures:
         result.status = "partial"
+    elif not any(in_window(event, start, end) for event in result.events):
+        result.status = "no_events_in_window"
     return result
 
 
@@ -293,41 +305,47 @@ def osm_source(config: dict, timeout: float) -> SourceResult:
     lat_delta = config["radius_miles"] / 69.0
     lon_delta = lat_delta / max(0.1, math.cos(math.radians(lat)))
     box = f"({lat-lat_delta:.5f},{lon-lon_delta:.5f},{lat+lat_delta:.5f},{lon+lon_delta:.5f})"
-    categories = {
-        "amenity": ("arts_centre", "cinema", "community_centre", "conference_centre", "events_venue",
-                    "exhibition_centre", "library", "nightclub", "social_centre", "theatre"),
-        "leisure": ("stadium", "sports_centre"),
-        "tourism": ("gallery", "museum"),
-        "live_music": ("yes",),
+    # Small tag groups finish more reliably on public Overpass instances.
+    groups = {
+        "performance and arts": {"amenity": ("arts_centre", "cinema", "community_centre", "events_venue", "theatre")},
+        "community and nightlife": {"amenity": ("conference_centre", "exhibition_centre", "library", "nightclub", "social_centre")},
+        "sports and museums": {"leisure": ("stadium", "sports_centre"), "tourism": ("gallery", "museum")},
+        "live music": {"live_music": ("yes",)},
     }
-    selectors = "".join(f'nwr{box}["{key}"="{value}"]["name"];'
-                        for key, values in categories.items() for value in values)
-    query = f"[out:json][timeout:{round(timeout)}];({selectors});out center;"
-    for url in many(config["overpass"]):
-        try:
-            result.requests += 1
-            payload = json.loads(fetch(url + "?" + urlencode({"data": query}), timeout + 5))
-            if payload.get("remark") and not payload.get("elements"):
-                raise ValueError("Overpass query returned an empty partial result")
-            elements = payload["elements"]
-            if not isinstance(elements, list):
-                raise ValueError("Invalid Overpass elements")
-            break
-        except Exception as exc:
-            result.fail(url, exc)
-    else:
-        result.status = "failed"
-        return result
+    elements = {}
+    timestamps = []
+    complete_groups = 0
+    for group, categories in groups.items():
+        selectors = "".join(f'nwr{box}["{key}"="{value}"]["name"];'
+                            for key, values in categories.items() for value in values)
+        query = f"[out:json][timeout:{round(timeout)}];({selectors});out center;"
+        for url in many(config["overpass"]):
+            try:
+                result.requests += 1
+                payload = json.loads(fetch(url + "?" + urlencode({"data": query}), timeout + 5))
+                rows = payload["elements"]
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid Overpass elements")
+                for row in rows:
+                    elements[(row["type"], row["id"])] = row
+                if stamp := clean(payload.get("osm3s", {}).get("timestamp_osm_base")):
+                    timestamps.append(stamp)
+                if payload.get("remark"):
+                    raise ValueError("Overpass returned a partial result")
+                complete_groups += 1
+                break
+            except Exception as exc:
+                result.fail(f"{group}: {url}", exc)
 
-    result.data_timestamp = clean(payload.get("osm3s", {}).get("timestamp_osm_base"))
-    if payload.get("remark"):
-        result.status = "partial"
+    result.data_timestamp = min(timestamps, default="")
+    if complete_groups != len(groups):
+        result.status = "partial" if complete_groups or elements else "failed"
         result.truncated = True
     elif result.failures:
         result.status = "recovered"
     elif not elements:
         result.status = "empty"
-    for item in elements:
+    for item in elements.values():
         tags = item.get("tags", {})
         if tags.get("access") in {"private", "no"} or not (name := clean(tags.get("name"))):
             continue

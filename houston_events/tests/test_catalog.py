@@ -3,9 +3,11 @@ import unittest
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
+from houston_events.__main__ import execute
 from houston_events.records import Evidence, Event, SourceResult, Venue, build_catalog
-from houston_events.sources import calendar_source, parse_calendar, parse_html, ticketmaster_source
+from houston_events.sources import calendar_source, osm_source, parse_calendar, parse_html, ticketmaster_source
 
 START = date(2026, 12, 10)
 END = date(2026, 12, 17)
@@ -69,7 +71,33 @@ class AdaptersTest(unittest.TestCase):
         self.assertEqual(events[0].venue.address, "100 Main St")
         self.assertTrue(events[0].is_free)
         self.assertEqual(events[0].url, "https://calendar.example.org/jazz")
+        self.assertEqual(events[0].evidence.url, URL)
         self.assertEqual(links, ["https://calendar.example.org/next"])
+
+    def test_publisher_distinguishes_streams_onsite_rooms_and_offsite_locations(self):
+        local = Venue("Main Hall", ROOM.address, ROOM.city, URL, "theatre", (29.76, -95.37))
+        common = {"@type": "Event", "startDate": "2026-12-12", "url": "/program"}
+        rows = [
+            {**common, "name": "Stream", "location": {"@type": "Place", "name": "Virtual Event"}},
+            {**common, "name": "Moved Online", "eventStatus": "https://schema.org/EventMovedOnline",
+             "location": {"@type": "Place", "name": "Main Hall"}},
+            {**common, "name": "Hybrid", "eventAttendanceMode": "https://schema.org/MixedEventAttendanceMode",
+             "location": {"@type": "Place", "name": "Studio"}},
+            {**common, "name": "On Tour", "location": {"name": "Bayfront Hall", "address": {"addressLocality": "Galveston"}}},
+            {**common, "name": "Offsite Address", "location": {"address": "400 East Avenue"}},
+        ]
+        page = f'<script type="application/ld+json">{json.dumps(rows)}</script>'
+        events, _ = parse_html(page, URL, PUBLISHER, local, "Houston",
+                               virtual_locations=("Virtual Event",), onsite_rooms=("Studio",))
+        stream, moved, hybrid, tour, offsite = events
+        self.assertTrue(stream.online)
+        self.assertIsNone(stream.venue)
+        self.assertTrue(moved.online)
+        self.assertIsNone(moved.venue)
+        self.assertTrue(hybrid.online)
+        self.assertEqual(hybrid.venue, Venue("Studio", local.address, local.city, URL, "theatre", local.coordinates))
+        self.assertEqual(tour.venue, Venue("Bayfront Hall", city="Galveston"))
+        self.assertEqual(offsite.venue, Venue("400 East Avenue", "400 East Avenue", "Houston"))
 
     def test_ical_expands_occurrences_respects_exclusion_and_preserves_dates(self):
         raw = "\r\n".join((
@@ -117,6 +145,48 @@ class AdaptersTest(unittest.TestCase):
         events, _ = parse_html(page, URL, PUBLISHER, ROOM, "Houston", "ticketweb")
         self.assertEqual([(e.start, e.venue.name, e.evidence.external_id) for e in events],
                          [("2026-12-19T21:30:00-06:00", "Main Hall Upstairs", "7")])
+
+    @patch("houston_events.sources.fetch")
+    def test_overpass_keeps_completed_groups_and_identifies_incomplete_groups(self, fetch):
+        node = {"type": "node", "id": 42, "lat": 29.76, "lon": -95.37, "tags": {"name": "Main Hall"}}
+        partial = {**node, "id": 12, "tags": {"name": "Studio"}}
+
+        def response(url, timeout):
+            query = parse_qs(urlsplit(url).query)["data"][0]
+            host = urlsplit(url).hostname
+            if '"leisure"="stadium"' in query:
+                if host == "regional.example.org":
+                    return json.dumps({"elements": [partial], "remark": "timeout"})
+                raise TimeoutError
+            return json.dumps({"elements": [node], "osm3s": {"timestamp_osm_base": "2026-12-10T00:00:00Z"}})
+
+        fetch.side_effect = response
+        result = osm_source({"center": [29.76, -95.37], "radius_miles": 30,
+                             "overpass": ["https://regional.example.org/api", "https://global.example.org/api"]}, 2)
+        self.assertEqual(result.requests, 5)
+        self.assertEqual(result.status, "partial")
+        self.assertTrue(result.truncated)
+        self.assertEqual([venue.name for venue, _ in result.venues], ["Main Hall", "Studio"])
+        self.assertEqual([failure["target"] for failure in result.failures], [
+            "sports and museums: https://regional.example.org/api", "sports and museums: https://global.example.org/api",
+        ])
+        self.assertEqual(result.data_timestamp, "2026-12-10T00:00:00Z")
+
+    @patch("houston_events.__main__.calendar_source")
+    @patch("houston_events.__main__.osm_source")
+    def test_mapped_websites_are_in_radius_leads_and_do_not_fetch_calendars(self, osm, calendar):
+        site = "https://unreviewed.example.org/"
+        osm.return_value = SourceResult("OpenStreetMap", venues=[
+            (Venue("Local venue", website=site, coordinates=(29.76, -95.37)),
+             Evidence("OpenStreetMap", "https://www.openstreetmap.org/node/1", "overpass")),
+            (Venue("Remote venue", website=site, coordinates=(30.5, -95.37)),
+             Evidence("OpenStreetMap", "https://www.openstreetmap.org/node/2", "overpass")),
+        ])
+        args = SimpleNamespace(start=START, timeout=2, skip_ticketmaster=True, skip_osm=False, skip_search=True, workers=1)
+        results, _ = execute(args, {"sources": [], "center": [29.76, -95.37], "radius_miles": 30}, END)
+        calendar.assert_not_called()
+        self.assertEqual(results[1].leads, [{"source": "OpenStreetMap", "url": site, "title": "Local venue",
+                                            "kind": "mapped_venue_website", "osm_url": "https://www.openstreetmap.org/node/1"}])
 
 
 if __name__ == "__main__":
