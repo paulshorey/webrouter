@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+from math import isfinite
 from pathlib import Path
 import re
 import sys
@@ -16,11 +17,22 @@ ASSETS = ROOT / "dashboard"
 TOKEN = re.compile(r"__(DASHBOARD_CSS|DASHBOARD_JS|REPORT_DATA)__")
 
 
+def parse_finite_number(token: str) -> float:
+    number = float(token)
+    if not isfinite(number):
+        raise ValueError(f"{token} is not a finite JSON number")
+    return number
+
+
 def read_snapshots(directory: Path) -> list[dict]:
     snapshots = []
     for path in sorted(directory.glob("cyber-news-*/incidents.json")):
         try:
-            report = json.loads(path.read_text(encoding="utf-8"))
+            report = json.loads(
+                path.read_text(encoding="utf-8"),
+                parse_float=parse_finite_number,
+                parse_constant=parse_finite_number,
+            )
             if not isinstance(report["incidents"], list):
                 raise ValueError("incidents must be an array")
             end = datetime.fromisoformat(report["window"]["end"])
@@ -34,7 +46,7 @@ def read_snapshots(directory: Path) -> list[dict]:
 
 
 def render(reports: list[dict]) -> str:
-    report_data = json.dumps(reports, ensure_ascii=True, separators=(",", ":"))
+    report_data = json.dumps(reports, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     values = {
         "DASHBOARD_CSS": (ASSETS / "dashboard.css").read_text(encoding="utf-8"),
         "DASHBOARD_JS": (ASSETS / "dashboard.js").read_text(encoding="utf-8"),
