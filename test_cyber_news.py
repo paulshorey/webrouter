@@ -39,13 +39,28 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(incident["statuses"], ["reported_compromise"])
             self.assertIn(cve, incident["known_exploited"])
 
+    def test_generic_headline_cannot_bridge_explicitly_different_victims(self):
+        event = "data breach linked to widely exploited CVE-2026-12345"
+        incidents = coverage([
+            report(f"Report details {event}", "a.example"),
+            report(f"Oak Pharmacy reports {event}", "b.example"),
+            report(f"Elm University reports {event}", "c.example"),
+        ], {})
+        linked = [item["subjects"] for incident in incidents for item in incident["articles"]
+                  if incident["coverage_score"] > 1]
+        self.assertEqual([incident["coverage_score"] for incident in incidents], [2, 1])
+        self.assertEqual(linked, [(), ("oak pharmacy",)])
+
     def test_claims_and_attempts_have_explicit_statuses(self):
         self.assertEqual(incident_status("Group claims ransomware attack on hospital", ""), "unverified")
         self.assertEqual(incident_status("Hospital blocked attempted ransomware attack", ""), "reported_attempt")
+        self.assertEqual(incident_status("Hackers attempted to sell data stolen from hospital", ""),
+                         "reported_compromise")
         self.assertEqual(incident_status("Vendor says bug is actively exploited", ""), "reported_exploitation")
         self.assertEqual(incident_status("Hospital reports ransomware attack", ""), "incident_reported")
         self.assertIsNone(incident_status("Vendor fixes critical vulnerability in update", ""))
         self.assertIsNone(incident_status("From Alpha to Beta: tracking cyberattacks and outages", ""))
+        self.assertIsNone(incident_status("North Star cyberattack: Two hackings in two weeks", ""))
 
     def test_denial_or_uncertainty_takes_precedence(self):
         self.assertEqual(incident_status("Vendor says bug is not actively exploited", ""), "unverified")
@@ -68,6 +83,17 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(days=days):
                 self.assertEqual(fetch_search_fallback(days), [])
                 self.assertEqual(router.search.call_args.kwargs["recency"], recency)
+
+    @patch("cyber_news.WebRouter")
+    def test_search_provider_roundup_is_not_credited_as_a_publisher(self, router_class):
+        router = router_class.return_value.__enter__.return_value
+        router.search.return_value = Mock(results=[
+            Mock(title="North Valley Hospital confirms data breach and 9 more stories",
+                 url="https://exa.ai/library/news/stories?ids=1", published_date=DATE, description=""),
+            Mock(title="North Valley Hospital confirms data breach",
+                 url="https://wire.example/news/hospital", published_date=DATE, description=""),
+        ])
+        self.assertEqual([item.publisher_id for item in fetch_search_fallback(7)], ["wire.example"])
 
     def test_same_organization_can_appear_under_different_headlines(self):
         first = report("Mélodie confirms data breach after group claims responsibility", "regionalnews.example")

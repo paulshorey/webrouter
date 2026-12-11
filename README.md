@@ -147,8 +147,9 @@ unmatched social leads. A source can fail while the remaining sources finish.
 
 An event's coverage score counts distinct credited publishers. The collector
 collapses identical normalized headlines within an event as probable copies and
-records the outlet count before that collapse. Related events and syndicated
-articles with different headlines can still be split or overcounted. Statuses are
+records the outlet count before that collapse. It excludes recognized roundups
+that cover multiple incidents. Related events and syndicated articles with
+different headlines can still be split or overcounted. Statuses are
 inferred from headlines and feed summaries. CISA KEV matches add context for a
 referenced CVE, while the event outcome comes from the reporting. Review the
 linked evidence before relying on a score or status.

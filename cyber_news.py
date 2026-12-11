@@ -37,7 +37,9 @@ KEV_URL = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
 
 CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
 ATTEMPT = re.compile(
-    r"\b(?:attack|exploit|intrusion|phishing) attempts?\b|\battempt(?:ed|s)? to\b|"
+    r"\b(?:attack|exploit|intrusion|phishing) attempts?\b|"
+    r"\battempt(?:ed|s)? to (?:breach|hack|exploit|compromise|deploy ransomware|"
+    r"gain (?:unauthori[sz]ed )?access|steal (?:data|credentials))\b|"
     r"\b(?:attempted|blocked|foiled|thwarted)\b[^.]{0,50}\b(?:attack|intrusion|breach|phishing)\b|"
     r"tentative[s]? d['’](?:intrusion|exploitation)|tentativas? de (?:ataque|invas[aã]o)|"
     r"intentos? de (?:ataque|intrusi[oó]n)|攻撃の試み|攻撃を阻止", re.IGNORECASE,
@@ -87,7 +89,9 @@ ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)
 ROUNDUP = re.compile(
     r"\b(?:attacks?|incidents?|payments?)\s+(?:up|down|rise|fall|surge)\s+\d|"
     r"\b(?:tracking (?:cyberattacks|cyber attacks|breaches)|breaches digest|"
-    r"(?:news|attacks) (?:today|from the past week)|security briefings)\b", re.IGNORECASE,
+    r"(?:news|attacks) (?:today|from the past week)|security briefings)\b|"
+    r"\b(?:two|three|four|five|[2-9]|[1-9]\d+) (?:hackings|cyberattacks|cyber attacks|breaches) "
+    r"in (?:\w+ )?(?:days|weeks|months)\b", re.IGNORECASE,
 )
 
 
@@ -266,7 +270,7 @@ def fetch_search_fallback(days: int) -> list[Article]:
     for row in response.results:
         item = article(row.title, row.url, parse_date(str(row.published_date)) if row.published_date else None,
                        "WebRouter · exa-mcp", "search_dated", row.description or "")
-        if item:
+        if item and not (item.publisher_id == "exa.ai" and urlsplit(item.url).path.startswith("/library/news/")):
             records.append(item)
     return records
 
@@ -335,7 +339,7 @@ def coverage(articles: list[Article], kev: dict[str, dict]) -> list[dict]:
     grouped = []
     ordered = sorted(articles, key=lambda item: (item.date, item.publisher_id, item.url))
     for item in ordered:
-        matches = [group for group in grouped if same_event(item, group[0])]
+        matches = [group for group in grouped if all(same_event(item, member) for member in group)]
         if len(matches) == 1:
             matches[0].append(item)
         else:
