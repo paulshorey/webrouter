@@ -11,6 +11,12 @@ was shown, inside the last 7 days. You run it with your coding agent's own web s
 interface in front of many web search, extract and browser providers), and compare quality,
 time, tokens and cost.
 
+## Houston event discovery
+
+The [Houston discovery workflow](houston_events/README.md) collects publisher calendars,
+ticketed events, and potential venues. Run it with
+`uv run --locked --group events python -m houston_events`.
+
 ## What you need
 
 - A coding agent: Claude Code, Cursor or similar.

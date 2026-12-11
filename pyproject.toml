@@ -11,6 +11,12 @@ dependencies = [
 # Only for organizers/tests (the budgeted-MCP check); attendees never install it:
 #   uv run --group organizers python -m unittest discover -s organizers/tests
 [dependency-groups]
+events = [
+    "beautifulsoup4>=4.13,<5",
+    "icalendar>=6,<8",
+    "recurring-ical-events>=3,<4",
+    "webrouter[browser]==0.14.0",
+]
 organizers = ["webrouter[mcp]==0.14.0"]
 
 [tool.uv]
