@@ -131,6 +131,26 @@ reviewed counts. Rows without a label stay unresolved, a repeated valid `event_i
 once, and precision appears only when every row is reviewed. Use the same rules for every
 run, and hide which run a row came from while you review, where you can.
 
+## Cyber incident dashboard
+
+Generate a standalone HTML dashboard from the cyber collector's
+`results/cyber-news-*/incidents.json` snapshots.
+
+```sh
+python3 cyber_dashboard.py
+```
+
+Open `results/cyber-dashboard.html` in a browser. The dashboard selects the latest
+collection run and ranks incidents by coverage score, with newer reports first
+when scores tie. Expand an incident to see its evidence links. Search and outcome
+filters preserve the ranking.
+
+Run the generator again to include newly collected snapshots. Use `--reports-dir`
+when the collector writes to another directory or `--output` to choose the HTML
+path. You can also open an individual `incidents.json` from the dashboard. That
+import stays in the current browser tab. The dashboard works offline and requires
+no service or credentials.
+
 ## Links
 
 - WebRouter: https://github.com/Nimbleway/webrouter
