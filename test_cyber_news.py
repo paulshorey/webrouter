@@ -2,7 +2,9 @@ from datetime import UTC, datetime
 import unittest
 from unittest.mock import Mock, patch
 
-from cyber_news import article, canonical_url, coverage, fetch_search_fallback, incident_status, parse_feed
+from web_router.exceptions import ProviderError
+
+from cyber_news import article, canonical_url, collect, coverage, fetch_search_fallback, incident_status, parse_feed
 
 
 DATE = datetime(2026, 12, 10, tzinfo=UTC)
@@ -51,6 +53,28 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual([incident["coverage_score"] for incident in incidents], [2, 1])
         self.assertEqual(linked, [(), ("oak pharmacy",)])
 
+    def test_shared_attacker_reporting_source_or_generic_subject_does_not_join_incidents(self):
+        pairs = [
+            ("Russian hackers hit Danish water utility", "Russian hackers hit Polish hospital"),
+            ("FBI says Oak Pharmacy suffered data breach", "FBI says Elm University suffered data breach"),
+            ("Hospital Confirms Data Breach in Colorado", "Hospital Confirms Data Breach in Maine"),
+        ]
+        for first, second in pairs:
+            with self.subTest(first=first):
+                incidents = coverage([report(first, "a.example"), report(second, "b.example")], {})
+                self.assertEqual([item["coverage_score"] for item in incidents], [1, 1])
+
+    def test_known_publisher_aliases_count_once_without_joining_unrelated_hosts(self):
+        incidents = coverage([
+            report("Oak Pharmacy reports ransomware attack", "cnn.com"),
+            report("Oak Pharmacy confirms ransomware incident", "edition.cnn.com"),
+            report("Oak Pharmacy discloses data breach", "news.shared.example"),
+            report("Oak Pharmacy says it suffered unauthorized access", "local.shared.example"),
+        ], {})
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["credited_publishers"],
+                         ["cnn.com", "local.shared.example", "news.shared.example"])
+
     def test_claims_and_attempts_have_explicit_statuses(self):
         self.assertEqual(incident_status("Group claims ransomware attack on hospital", ""), "unverified")
         self.assertEqual(incident_status("Hospital blocked attempted ransomware attack", ""), "reported_attempt")
@@ -67,6 +91,27 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(incident_status("Health system says no customer data was stolen", ""), "unverified")
         self.assertEqual(incident_status("Hospital confirms cyber incident", "It confirmed an outage and is "
                                         "investigating whether data was exposed."), "unverified")
+
+    def test_uncertain_impact_does_not_make_a_reported_incident_unverified(self):
+        self.assertEqual(incident_status("Acme reports ransomware attack", "Acme described the potential impact "
+                                        "on customers."), "incident_reported")
+
+    @patch("cyber_news.FEEDS", {})
+    @patch("cyber_news.fetch_kev", return_value={})
+    @patch("cyber_news.fetch_hn", return_value=[])
+    @patch("cyber_news.fetch_search_fallback", return_value=[])
+    @patch("cyber_news.time.sleep")
+    @patch("cyber_news.WebRouter")
+    def test_rate_limit_retries_then_invalid_response_uses_fallback(self, router_class, sleep, fallback, *_):
+        router = router_class.return_value.__enter__.return_value
+        rate_limit = ProviderError("gdelt", "HTTP 429 from GET /api/v2/doc/doc: Too Many Requests")
+        router.call_vendor.side_effect = [rate_limit, Mock(data={"notice": "try again later"})]
+        result = collect(DATE, 7)
+        self.assertEqual(router.call_vendor.call_count, 2)
+        sleep.assert_called_once()
+        fallback.assert_called_once_with(7)
+        self.assertEqual(result["routes"]["GDELT"]["status"], "error")
+        self.assertEqual(result["routes"]["WebRouter · exa-mcp"]["status"], "ok")
 
     def test_blocked_attempt_does_not_inflate_coverage_of_confirmed_breach(self):
         incidents = coverage([

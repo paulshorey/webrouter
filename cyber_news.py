@@ -34,6 +34,10 @@ FEEDS = {
 GDELT_QUERY = ('(ransomware OR "data breach" OR cyberattack OR "cyber attack" OR '
                '"exploited in the wild" OR "attempted intrusion" OR "blocked attack")')
 KEV_URL = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+PUBLISHER_ALIASES = {
+    "edition.cnn.com": "cnn.com",
+    "uk.news.yahoo.com": "news.yahoo.com",
+}
 
 CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
 ATTEMPT = re.compile(
@@ -71,6 +75,7 @@ HEDGED = re.compile(
     r"présum[ée]|soupçonn[ée]|"
     r"supuesta|suposto|と主張|可能性", re.IGNORECASE,
 )
+IMPACT_HEDGE = re.compile(r"\b(?:possible|potential) (?:impacts?|effects?|consequences?)\b", re.IGNORECASE)
 STOP_WORDS = set((
     "a an and are as at be by for from has have in is it its of on or s that the to was were will with "
     "after amid during into over via und les des une avec pour dans sur los las del de dos das em"
@@ -81,10 +86,20 @@ GENERIC_WORDS = set((
     "incident incidents leak leaked millions new phishing ransomware report reports security stolen hit by"
 ).split())
 SUBJECT = re.compile(
-    r"^(?P<name>[\w&’'. -]{2,65}?)\s+(?i:(?:says|confirms?|reports?|discloses?|disclosed|"
-    r"reveals?|suffers?|hit|halts?|takes?|has taken|probes?|investigates?|investigating|"
+    r"^(?P<name>[\w&’'. -]{2,65}?)\s+(?:(?P<statement>(?i:says|confirms?|reports?|discloses?|disclosed|"
+    r"reveals?))|(?i:suffer(?:s|ed)?|hit|halts?|takes?|has taken|probes?|investigates?|investigating|"
     r"website\s+offline|cyber[- ]?attack))\b"
 )
+ACTORS = {"attackers", "criminals", "gang", "hackers", "researchers"}
+GENERIC_SUBJECTS = {
+    "agency", "business", "company", "firm", "government", "hospital", "organization",
+    "retailer", "school", "university", "vendor",
+}
+SELF_REPORT = re.compile(
+    r"^\s+(?:(?:that|an?|the|its)\s+)*(?:it\b|cyber|data\b|ddos\b|hack\b|intrusion\b|"
+    r"phishing\b|ransomware\b|security\b|unauthori[sz]ed access\b)", re.IGNORECASE,
+)
+ATTRIBUTION = re.compile(r"^\s+(?:that\s+)?", re.IGNORECASE)
 ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)
 ROUNDUP = re.compile(
     r"\b(?:attacks?|incidents?|payments?)\s+(?:up|down|rise|fall|surge)\s+\d|"
@@ -140,7 +155,8 @@ def canonical_url(value: str) -> str:
 
 
 def publisher_id(url: str) -> str:
-    return (urlsplit(url).hostname or "").removeprefix("www.")
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    return PUBLISHER_ALIASES.get(host, host)
 
 
 FEED_PUBLISHERS = {publisher_id(url): label for label, url in FEEDS.items()}
@@ -165,7 +181,7 @@ def incident_status(title: str, summary: str) -> str | None:
         return "reported_exploitation"
     if not POSSIBLE_INCIDENT.search(title) and not EXPLOITATION.search(summary):
         return None
-    if HEDGED.search(summary):
+    if HEDGED.search(IMPACT_HEDGE.sub("", summary)):
         return "unverified"
     if COMPROMISE.search(summary) and re.search(r"\bconfirm(?:s|ed)\b", summary, re.IGNORECASE):
         return "reported_compromise"
@@ -174,21 +190,23 @@ def incident_status(title: str, summary: str) -> str | None:
     return "incident_reported"
 
 
-def named_subjects(*texts: str) -> tuple[str, ...]:
-    subjects = set()
-    for text in texts:
-        match = SUBJECT.match(text)
-        if not match:
-            continue
-        name = match["name"]
-        if not name[0].isupper() or name.casefold().startswith(("the ", "a ", "an ", "major ")):
-            continue
-        words = title_words(name)
-        words = [word for word in words if word not in {"group", "inc", "ltd", "corp"}]
-        if words and set(words) - GENERIC_WORDS:
-            latin = unicodedata.normalize("NFKD", " ".join(words))
-            subjects.add("".join(char for char in latin if not unicodedata.combining(char)))
-    return tuple(sorted(subjects))
+def named_subjects(title: str) -> tuple[str, ...]:
+    match = SUBJECT.match(title)
+    if not match:
+        return ()
+    if match["statement"] and not SELF_REPORT.match(title[match.end():]):
+        attributed = ATTRIBUTION.sub("", title[match.end():], count=1)
+        match = SUBJECT.match(attributed)
+        if not match or (match["statement"] and not SELF_REPORT.match(attributed[match.end():])):
+            return ()
+    name = match["name"]
+    if not name[0].isupper() or name.casefold().startswith(("the ", "a ", "an ", "major ")):
+        return ()
+    words = [word for word in title_words(name) if word not in {"group", "inc", "ltd", "corp"}]
+    if ACTORS.intersection(words) or not set(words) - GENERIC_WORDS - GENERIC_SUBJECTS:
+        return ()
+    latin = unicodedata.normalize("NFKD", " ".join(words))
+    return ("".join(char for char in latin if not unicodedata.combining(char)),)
 
 
 def article(title: str, url: str, date: datetime | None, route: str, date_kind: str,
@@ -202,7 +220,7 @@ def article(title: str, url: str, date: datetime | None, route: str, date_kind: 
     domain = publisher_id(url)
     cves = tuple(sorted({match.upper() for match in CVE.findall(f"{title} {summary}")}))
     return Article(title, url, FEED_PUBLISHERS.get(domain, domain), domain, date, date_kind,
-                   route, status, cves, named_subjects(title, summary), source_country, language)
+                   route, status, cves, named_subjects(title), source_country, language)
 
 
 def parse_feed(payload: bytes, label: str) -> list[Article]:
@@ -246,12 +264,16 @@ def fetch_gdelt(days: int) -> list[Article]:
         try:
             result = router.call_vendor("gdelt.doc.articles", params)
         except ProviderError as exc:
-            if "HTTP 429" not in str(exc):
+            # WebRouter vendor requests can carry the status only in their error message.
+            if exc.status_code != 429 and not str(exc).startswith(f"[{exc.provider}] HTTP 429 from "):
                 raise
             time.sleep(6)
             result = router.call_vendor("gdelt.doc.articles", params)
+    rows = result.data.get("articles") if isinstance(result.data, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("GDELT response did not contain an articles array")
     records = []
-    for row in result.data.get("articles", []):
+    for row in rows:
         item = article(row.get("title") or "", row.get("url") or "", parse_date(row.get("seendate")),
                        "GDELT", "indexed", source_country=row.get("sourcecountry"), language=row.get("language"))
         if item:
