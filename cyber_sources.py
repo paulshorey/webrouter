@@ -226,11 +226,12 @@ class IncompleteSource(ValueError):
 class CaliforniaBreachTable(HTMLParser):
     """Read organization links and report dates from the public breach directory."""
 
-    def __init__(self):
+    def __init__(self, boundary: str):
         super().__init__()
         self.records: list[SourceRecord] = []
         self.has_next = False
         self.skipped_rows = 0
+        self._boundary = boundary
         self._cell = ""
         self._url = ""
         self._name: list[str] = []
@@ -253,11 +254,14 @@ class CaliforniaBreachTable(HTMLParser):
         if tag != "a":
             return
         link = dict(attrs)
-        if link.get("title") == "Go to next page":
+        if link.get("title") == "Go to next page" or "next" in (link.get("rel") or "").split():
             self.has_next = True
         if self._cell == "organization":
-            url = urljoin(CALIFORNIA_BREACHES_URL, link.get("href") or "")
-            parsed = urlsplit(url)
+            try:
+                url = urljoin(CALIFORNIA_BREACHES_URL, link.get("href") or "")
+                parsed = urlsplit(url)
+            except ValueError:
+                return
             if parsed.scheme == "https" and parsed.netloc == "oag.ca.gov" and parsed.path.startswith(
                 "/ecrime/databreach/reports/"
             ):
@@ -276,14 +280,14 @@ class CaliforniaBreachTable(HTMLParser):
             return
         name = " ".join("".join(self._name).split())
         try:
-            day = datetime.strptime("".join(self._reported).strip(), "%m/%d/%Y").date()
+            day = datetime.strptime("".join(self._reported).strip(), "%m/%d/%Y").date().isoformat()
         except ValueError:
             self.skipped_rows += 1
             return
         if self._url and name:
             self.records.append(SourceRecord(f"{name} data breach notice", self._url,
-                                             day.isoformat(), date_kind="notice_date"))
-        else:
+                                             day, date_kind="notice_date"))
+        elif day >= self._boundary:
             self.skipped_rows += 1
 
     def finish(self) -> None:
@@ -297,7 +301,7 @@ def california_breaches(cutoff: datetime) -> Iterator[SourceRecord]:
     boundary = cutoff.date().isoformat()
     with httpx.Client(timeout=15) as client:
         for page in range(CALIFORNIA_REPORT_LIMIT):
-            table = CaliforniaBreachTable()
+            table = CaliforniaBreachTable(boundary)
             try:
                 response = client.get(CALIFORNIA_BREACHES_URL,
                                       params={"order": "created", "sort": "desc", "page": page})
@@ -313,7 +317,10 @@ def california_breaches(cutoff: datetime) -> Iterator[SourceRecord]:
                 break
             skipped_rows += table.skipped_rows
             yield from table.records
-            if not table.has_next or min(item.date for item in table.records) < boundary:
+            if min(item.date for item in table.records) < boundary:
+                break
+            if not table.has_next:
+                warnings.append("California breach directory ended before the start of the requested window.")
                 break
         else:
             warnings.append(f"California breach directory reached the {CALIFORNIA_REPORT_LIMIT}-page limit "

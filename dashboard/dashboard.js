@@ -78,12 +78,15 @@
     return Number.isFinite(date) ? dateFormat.format(date) : "";
   }
 
+  function sourceDateText(article) {
+    return ["notice_date", "search_date"].includes(article.date_kind) && typeof article.date === "string"
+      ? article.date.slice(0, 10) : dateText(article.date);
+  }
+
   function sourceRow(article, credited) {
     const row = make("li");
     const routes = list(article.discovered_via).length ? article.discovered_via : [article.route];
-    const date = ["notice_date", "search_date"].includes(article.date_kind) && typeof article.date === "string"
-      ? article.date.slice(0, 10) : dateText(article.date);
-    const meta = [article.publisher, date, ...routes].filter(Boolean);
+    const meta = [article.publisher, sourceDateText(article), ...routes].filter(Boolean);
     if (credited?.has(article.publisher_id)) meta.push("Credited publisher");
     row.append(externalLink(article.title || article.publisher || "Source", article.url));
     if (meta.length) row.append(make("span", "evidence-meta", meta.join(" · ")));
@@ -108,7 +111,10 @@
     caret.setAttribute("aria-hidden", "true");
     const titleText = make("span");
     titleText.append(make("strong", "", incident.headline));
-    const date = dateText(incident.latest_source_date);
+    const articles = list(incident.articles).filter(Boolean);
+    const latest = articles.at(-1);
+    const date = latest && latest.date === incident.latest_source_date
+      ? sourceDateText(latest) : dateText(incident.latest_source_date);
     if (date) titleText.append(make("small", "", date));
     title.append(caret, titleText);
 
@@ -131,7 +137,6 @@
     item.append(summary);
 
     const evidence = make("div", "incident-evidence");
-    const articles = list(incident.articles).filter(Boolean);
     const credited = new Set(list(incident.credited_publishers));
     const count = articles.length;
     const articleCount = make("p", "evidence-heading", count ? `${count} ${count === 1 ? "article" : "articles"}` : "No article links in this snapshot");

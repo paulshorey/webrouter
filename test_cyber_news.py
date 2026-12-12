@@ -429,8 +429,10 @@ class AdditionalSourceTests(unittest.TestCase):
     @patch("cyber_sources.httpx.Client")
     def test_california_notice_links_and_reported_dates_follow_pagination(self, client_class):
         client = client_class.return_value.__enter__.return_value
+        first_page = self.california_page("12/10/2026")
+        first_page.text = first_page.text.replace('title="Go to next page"', 'rel="next"')
         client.get.side_effect = [
-            self.california_page("12/10/2026"),
+            first_page,
             self.california_page("12/09/2026"),
         ]
         records = list(cyber_sources.california_breaches(DATE))
@@ -458,6 +460,7 @@ class AdditionalSourceTests(unittest.TestCase):
             ([recent_page] * 8, "8-page limit"),
             ([recent_page, httpx.ReadTimeout("Timed out")], "stopped at page 2"),
             ([recent_page, Mock(text="<html>Unrecognized directory</html>")], "stopped at page 2"),
+            ([self.california_page("12/10/2026", has_next=False)], "ended before the start"),
             ([self.california_page("12/10/2026", "unknown", has_next=False)], "1 malformed notice"),
         ):
             with self.subTest(warning=warning):
@@ -470,11 +473,11 @@ class AdditionalSourceTests(unittest.TestCase):
                 self.assertEqual(client.get.call_count, len(pages))
 
     @patch("cyber_sources.httpx.Client")
-    def test_california_stops_at_last_page_even_when_date_is_in_range(self, client_class):
+    def test_california_finishes_when_last_page_reaches_outside_window(self, client_class):
         client = client_class.return_value.__enter__.return_value
-        client.get.side_effect = [self.california_page("12/10/2026", has_next=False)]
+        client.get.side_effect = [self.california_page("12/09/2026", has_next=False)]
         filing, = cyber_sources.california_breaches(DATE)
-        self.assertEqual(filing.date, "2026-12-10")
+        self.assertEqual(filing.date, "2026-12-09")
         client.get.assert_called_once()
 
     @patch("cyber_news.WebRouter")
