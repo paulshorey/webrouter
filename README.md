@@ -55,17 +55,23 @@ empty snapshot remains in the selector alongside any retry and earlier runs.
 
 The collector reads direct reporting feeds from specialist, regional, and
 local-language outlets, including BleepingComputer, DataBreaches.net, StateScoop,
-MediaNama, ITWeb Africa, heise security, and Security NEXT. It also uses
+MediaNama, ITWeb Africa, Golem, Security.NL, and ScanNetSecurity. It also uses
 [Nimble WebRouter](https://github.com/Nimbleway/webrouter) for GDELT, Hacker News,
-and the CISA Known Exploited Vulnerabilities catalog. If GDELT fails, the
-collector tries Exa. GDELT caps each run at 100 results, and individual feeds
+and the CISA Known Exploited Vulnerabilities catalog. The collector also runs an
+anonymous Parallel search for regional publishers. If GDELT fails, it tries Exa.
+GDELT caps each run at 100 results, and individual feeds
 may contain less than the requested window. The default routes need no account
 or API key.
 
-Open **Primary disclosures and advisories** for Washington state breach
-notifications, government advisories, vendor research, and operator updates.
+Open **Primary disclosures and advisories** for California and Washington state
+breach notices, government advisories, vendor research, and operator updates.
+California entries link to the official notice and use its reported date. The
+collector checks up to eight pages of the newest California reports per run.
+Source intake flags partial California coverage when pagination stops before the
+collection window is covered or a notice row could not be read. It keeps any
+usable notices already read.
 Open **Unmatched community leads** for stories surfaced by Hacker News, curated
-Bluesky accounts, Mastodon, podcasts, and any enabled social or video search.
+Bluesky accounts, Mastodon, Lemmy, Lobsters, podcasts, and any enabled social or video search.
 Those sections appear when the snapshot contains entries. When a community item
 passes the incident filter and links to a news article or primary disclosure
 the collector already has, that record gains a discovery route. The unmatched
