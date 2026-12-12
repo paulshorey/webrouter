@@ -65,7 +65,15 @@ class CoverageTests(unittest.TestCase):
             ("Microsoft says it blocked phishing attack on Oak Pharmacy",
              "Microsoft says it blocked phishing attack on Elm University"),
             ("FBI confirms data breach affecting Oak Pharmacy", "FBI confirms data breach affecting Elm University"),
+            ("FBI confirms data breach affecting customers of Oak Pharmacy",
+             "FBI confirms data breach affecting customers of Elm University"),
+            ("FBI confirms ransomware attack after Oak Pharmacy outage",
+             "FBI confirms ransomware attack after Elm University outage"),
+            ("ICO confirms data breach linked to Oak Bank", "ICO confirms data breach linked to Elm Bank"),
             ("Hospital Confirms Data Breach in Colorado", "Hospital Confirms Data Breach in Maine"),
+            ("Hospitals hit by ransomware in Ohio", "Hospitals hit by ransomware in Texas"),
+            ("UK retailer hit by cyberattack, disrupting online orders",
+             "UK retailer hit by cyberattack as stores report shortages"),
         ]
         for first, second in pairs:
             with self.subTest(first=first):
@@ -76,8 +84,8 @@ class CoverageTests(unittest.TestCase):
         incidents = coverage([
             report("Oak Pharmacy reports ransomware attack", "cnn.com"),
             report("Oak Pharmacy confirms ransomware incident", "edition.cnn.com"),
-            report("Oak Pharmacy discloses data breach", "news.shared.example"),
-            report("Oak Pharmacy says it suffered unauthorized access", "local.shared.example"),
+            report("Oak Pharmacy discloses ransomware incident affecting customers", "news.shared.example"),
+            report("Oak Pharmacy says it suffered ransomware attack after network outage", "local.shared.example"),
         ], {})
         self.assertEqual(len(incidents), 1)
         self.assertEqual(incidents[0]["credited_publishers"],
@@ -111,6 +119,12 @@ class CoverageTests(unittest.TestCase):
         second = report("Acme confirms ransomware incident affecting services", "b.example")
         self.assertEqual(first.subjects, ("acme",))
         self.assertEqual([item["coverage_score"] for item in coverage([first, second], {})], [2])
+
+    def test_same_victim_alone_does_not_merge_distinct_incidents(self):
+        first = report("Acme reports ransomware attack", "a.example")
+        second = report("Acme confirms data breach", "b.example")
+        self.assertEqual(first.subjects, second.subjects)
+        self.assertEqual([item["coverage_score"] for item in coverage([first, second], {})], [1, 1])
 
     @patch("cyber_news.FEEDS", {})
     @patch("cyber_news.fetch_kev", return_value={})

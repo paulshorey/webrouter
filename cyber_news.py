@@ -85,7 +85,7 @@ GENERIC_WORDS = set((
     "cyberattack cyberattacks cybersecurity data disclosed discloses exploit exploitation hackers hacked "
     "incident incidents leak leaked millions new phishing ransomware report reports security stolen hit by "
     "block blocked blocking blocks investigating investigate investigates investigated probe probes probed "
-    "probing say says said targeting"
+    "probing say says said targeting affecting customers employees involving linked"
 ).split())
 SUBJECT = re.compile(
     r"^(?P<name>[\w&’'. -]{2,65}?)\s+(?:(?P<statement>(?i:says|confirms?|reports?|discloses?|disclosed|"
@@ -93,8 +93,9 @@ SUBJECT = re.compile(
 )
 ACTORS = {"attackers", "criminals", "gang", "hackers", "officials", "police", "researchers"}
 GENERIC_SUBJECTS = {
-    "agency", "business", "company", "firm", "government", "hospital", "organization",
-    "retailer", "school", "university", "vendor",
+    "agency", "american", "british", "business", "company", "eu", "european", "firm", "global",
+    "government", "hospital", "insurer", "local", "national", "organization", "regional", "retailer",
+    "school", "uk", "university", "us", "utilities", "utility", "vendor", "water",
 }
 SELF_REPORT = re.compile(
     r"^\s+(?:that\s+)?it\s+(?:suffer(?:s|ed)?|experienced|"
@@ -103,12 +104,20 @@ SELF_REPORT = re.compile(
 DIRECT_INCIDENT = re.compile(
     r"^\s+(?:(?:an?|the)\s+)?(?:cyber[- ]?attack|cyber(?:security)? incident|data (?:breach|leak|theft)|"
     r"ddos attack|intrusion|phishing (?:attack|attempt)|ransomware (?:attack|incident)|security breach|"
-    r"unauthori[sz]ed access)(?:[.!]?$|\s+(?:after|linked to)\b|\s+(?:affecting|disrupts?|involving)\s+"
-    r"(?:its\s+)?(?:appointments?|clients?|consumers?|customers?|employees?|operations?|patients?|"
-    r"records?|services?|systems?|users?)\b)", re.IGNORECASE,
+    r"unauthori[sz]ed access)\b", re.IGNORECASE,
 )
+OWN_IMPACT = re.compile(
+    r"^(?:affecting|disrupts?|involving)\s+(?:its\s+)?(?:appointments?|clients?|consumers?|customers?|"
+    r"employees?|operations?|patients?|records?|services?|systems?|users?)\b", re.IGNORECASE,
+)
+EXTERNAL_TARGET = re.compile(r"^\s+(?:at|for|of|on)\b", re.IGNORECASE)
+INCIDENT_CONTEXT = re.compile(r"^(?:after|linked to)\s+", re.IGNORECASE)
 ATTRIBUTION = re.compile(r"^\s+(?:that\s+)?", re.IGNORECASE)
 ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)
+DATA_INCIDENT = re.compile(
+    r"\b(?:data (?:breach|leak|theft)|unauthori[sz]ed access|"
+    r"(?:consumer|customer|employee|medical|patient) (?:data|information|records))\b", re.IGNORECASE,
+)
 ROUNDUP = re.compile(
     r"\b(?:attacks?|incidents?|payments?)\s+(?:up|down|rise|fall|surge)\s+\d|"
     r"\b(?:tracking (?:cyberattacks|cyber attacks|breaches)|breaches digest|"
@@ -199,7 +208,22 @@ def incident_status(title: str, summary: str) -> str | None:
 
 
 def declares_own_incident(verb: str, remainder: str) -> bool:
-    return bool(SELF_REPORT.match(remainder) or (verb.casefold() != "says" and DIRECT_INCIDENT.match(remainder)))
+    if SELF_REPORT.match(remainder):
+        return True
+    incident = DIRECT_INCIDENT.match(remainder)
+    if verb.casefold() == "says" or not incident:
+        return False
+    qualifier = remainder[incident.end():].strip()
+    if qualifier in {"", ".", "!"}:
+        return True
+    impact = OWN_IMPACT.match(qualifier)
+    if impact:
+        return not EXTERNAL_TARGET.match(qualifier[impact.end():])
+    context = INCIDENT_CONTEXT.match(qualifier)
+    if not context:
+        return False
+    detail = qualifier[context.end():]
+    return not detail[:1].isupper() or bool(CVE.match(detail))
 
 
 def named_subjects(title: str) -> tuple[str, ...]:
@@ -215,7 +239,10 @@ def named_subjects(title: str) -> tuple[str, ...]:
     if not name[0].isupper() or name.casefold().startswith(("the ", "a ", "an ", "major ")):
         return ()
     words = [word for word in title_words(name) if word not in {"group", "inc", "ltd", "corp"}]
-    if ACTORS.intersection(words) or not set(words) - GENERIC_WORDS - GENERIC_SUBJECTS:
+    if ACTORS.intersection(words) or all(
+        word in GENERIC_WORDS or word in GENERIC_SUBJECTS or word.removesuffix("s") in GENERIC_SUBJECTS
+        for word in words
+    ):
         return ()
     latin = unicodedata.normalize("NFKD", " ".join(words))
     return ("".join(char for char in latin if not unicodedata.combining(char)),)
@@ -359,7 +386,8 @@ def same_event(left: Article, right: Article) -> bool:
     if "reported_attempt" in statuses and len(statuses) > 1:
         return False
     if days_apart <= timedelta(days=2) and same_subject and "reported_exploitation" not in statuses:
-        return True
+        if left_types & right_types or (DATA_INCIDENT.search(left.title) and DATA_INCIDENT.search(right.title)):
+            return True
     if left.status != right.status:
         return False
     left_terms = set(title_words(left.title)) - STOP_WORDS

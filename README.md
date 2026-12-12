@@ -41,10 +41,11 @@ use the article hostname with `www.` removed and selected edition aliases
 mapped to their main outlet. The collector excludes recognized multi-incident
 roundups and collapses identical headlines as probable copies. Incidents with
 the same score are ordered by the latest article date. An article can join a
-group if it matches every article there and is within three days of each.
-Groupings and outcomes are inferred from headlines and summaries and can be
-checked against the linked reporting. CISA catalog entries provide context for
-referenced vulnerabilities.
+group if it matches every article there and is within three days of each. A
+shared victim name also needs corroboration from the incident type or headline
+wording. Groupings and outcomes are inferred from headlines and summaries and
+can be checked against the linked reporting. CISA catalog entries provide
+context for referenced vulnerabilities.
 
 Run the collector tests with `uv run --locked python -m unittest test_cyber_news`.
 
