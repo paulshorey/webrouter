@@ -12,7 +12,7 @@
   <header class="masthead">
     <div class="masthead-inner">
       <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span> WebRouter</div>
-      <div class="import-control">
+      <div class="import-control" id="import-control" hidden>
         <button class="button" id="import-button" type="button">Open report JSON</button>
         <input id="import-file" type="file" accept=".json,application/json" hidden>
       </div>
@@ -22,54 +22,57 @@
     <div class="page-intro">
       <div>
         <h1>Cyber incident reports</h1>
-        <p class="window" id="window">No collection snapshot selected</p>
+        <p class="window" id="window">__INITIAL_WINDOW__</p>
       </div>
-      <div class="snapshot-control">
+      <div class="snapshot-control" id="snapshot-control" hidden>
         <label for="snapshot">Collection run</label>
         <select id="snapshot" disabled><option>No reports loaded</option></select>
       </div>
     </div>
     <p class="message" id="import-message" role="status" hidden></p>
-    <dl class="metrics" id="metrics" hidden>
-      <div><dt>Candidate events</dt><dd id="event-count">0</dd></div>
-      <div><dt>Events with 2+ sources</dt><dd id="multi-source-count">0</dd></div>
-      <div><dt>Highest coverage score</dt><dd id="top-score">0</dd></div>
+    <dl class="metrics" id="metrics"__METRICS_HIDDEN__>
+      <div><dt>Candidate events</dt><dd id="event-count">__EVENT_COUNT__</dd></div>
+      <div><dt>Events with 2+ sources</dt><dd id="multi-source-count">__MULTI_SOURCE_COUNT__</dd></div>
+      <div><dt>Highest coverage score</dt><dd id="top-score">__TOP_SCORE__</dd></div>
     </dl>
-    <section class="ranking" aria-labelledby="ranking-heading">
-      <div class="ranking-toolbar">
-        <div class="ranking-heading">
-          <h2 id="ranking-heading">Ranked incidents</h2>
-          <p>Coverage score counts distinct credited publishers.</p>
+    <div id="static-report">__STATIC_REPORT__</div>
+    <div id="interactive-report" hidden>
+      <section class="ranking" aria-labelledby="ranking-heading">
+        <div class="ranking-toolbar">
+          <div class="ranking-heading">
+            <h2 id="ranking-heading">Ranked incidents</h2>
+            <p>Coverage score counts distinct credited publishers.</p>
+          </div>
+          <div class="filters" id="filters" hidden>
+            <label for="search">Search</label>
+            <input type="search" id="search" placeholder="Headline, publisher or CVE">
+            <label for="status">Outcome</label>
+            <select id="status"><option value="">All outcomes</option></select>
+          </div>
         </div>
-        <div class="filters" id="filters" hidden>
-          <label for="search">Search</label>
-          <input type="search" id="search" placeholder="Headline, publisher or CVE">
-          <label for="status">Outcome</label>
-          <select id="status"><option value="">All outcomes</option></select>
+        <div class="table-head" id="table-head" hidden>
+          <span id="results-count" role="status"></span>
+          <span>Reported outcome</span>
+          <span>Coverage <span aria-label="descending">↓</span></span>
         </div>
+        <div class="empty" id="empty-state">Open an incidents.json file to view its report.</div>
+        <div id="incidents"></div>
+      </section>
+      <div class="footnotes" id="footnotes" hidden>
+        <details class="auxiliary" id="source-intake">
+          <summary>Source intake <span id="source-summary"></span></summary>
+          <dl class="route-list" id="routes"></dl>
+        </details>
+        <details class="auxiliary" id="primary-evidence" hidden>
+          <summary>Primary disclosures and advisories <span id="primary-count"></span></summary>
+          <ul class="evidence-list" id="primary-items"></ul>
+        </details>
+        <details class="auxiliary" id="unmatched-leads">
+          <summary>Unmatched community leads <span id="lead-count"></span></summary>
+          <ul class="evidence-list" id="leads"></ul>
+        </details>
+        <p class="method-note" id="method-note">Outcomes are provisional. Expand an incident to inspect the reporting behind its score.</p>
       </div>
-      <div class="table-head" id="table-head" hidden>
-        <span id="results-count" role="status"></span>
-        <span>Reported outcome</span>
-        <span>Coverage <span aria-label="descending">↓</span></span>
-      </div>
-      <div class="empty" id="empty-state">Open an incidents.json file to view its report.</div>
-      <div id="incidents"></div>
-    </section>
-    <div class="footnotes" id="footnotes" hidden>
-      <details class="auxiliary" id="source-intake">
-        <summary>Source intake <span id="source-summary"></span></summary>
-        <dl class="route-list" id="routes"></dl>
-      </details>
-      <details class="auxiliary" id="primary-evidence" hidden>
-        <summary>Primary disclosures and advisories <span id="primary-count"></span></summary>
-        <ul class="evidence-list" id="primary-items"></ul>
-      </details>
-      <details class="auxiliary" id="unmatched-leads">
-        <summary>Unmatched community leads <span id="lead-count"></span></summary>
-        <ul class="evidence-list" id="leads"></ul>
-      </details>
-      <p class="method-note" id="method-note">Outcomes are provisional. Expand an incident to inspect the reporting behind its score.</p>
     </div>
   </main>
   <script id="report-data" type="application/json">__REPORT_DATA__</script>
