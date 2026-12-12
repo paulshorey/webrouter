@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Browse public cyber incident reports by distinct publisher coverage.">
+  <title>Cyber incident reports · WebRouter</title>
+  <style>__DASHBOARD_CSS__</style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span> WebRouter</div>
+      <div class="import-control">
+        <button class="button" id="import-button" type="button">Open report JSON</button>
+        <input id="import-file" type="file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div class="page-intro">
+      <div>
+        <h1>Cyber incident reports</h1>
+        <p class="window" id="window">No collection snapshot selected</p>
+      </div>
+      <div class="snapshot-control">
+        <label for="snapshot">Collection run</label>
+        <select id="snapshot" disabled><option>No reports loaded</option></select>
+      </div>
+    </div>
+    <p class="message" id="import-message" role="status" hidden></p>
+    <dl class="metrics" id="metrics" hidden>
+      <div><dt>Candidate events</dt><dd id="event-count">0</dd></div>
+      <div><dt>Events with 2+ sources</dt><dd id="multi-source-count">0</dd></div>
+      <div><dt>Highest coverage score</dt><dd id="top-score">0</dd></div>
+    </dl>
+    <section class="ranking" aria-labelledby="ranking-heading">
+      <div class="ranking-toolbar">
+        <div class="ranking-heading">
+          <h2 id="ranking-heading">Ranked incidents</h2>
+          <p>Coverage score counts distinct credited publishers.</p>
+        </div>
+        <div class="filters" id="filters" hidden>
+          <label for="search">Search</label>
+          <input type="search" id="search" placeholder="Headline, publisher or CVE">
+          <label for="status">Outcome</label>
+          <select id="status"><option value="">All outcomes</option></select>
+        </div>
+      </div>
+      <div class="table-head" id="table-head" hidden>
+        <span id="results-count" role="status"></span>
+        <span>Reported outcome</span>
+        <span>Coverage <span aria-label="descending">↓</span></span>
+      </div>
+      <div class="empty" id="empty-state">Open an incidents.json file to view its report.</div>
+      <div id="incidents"></div>
+    </section>
+    <div class="footnotes" id="footnotes" hidden>
+      <details class="auxiliary" id="source-intake">
+        <summary>Source intake <span id="source-summary"></span></summary>
+        <dl class="route-list" id="routes"></dl>
+      </details>
+      <details class="auxiliary" id="unmatched-leads">
+        <summary>Unmatched social leads <span id="lead-count"></span></summary>
+        <ul class="evidence-list" id="leads"></ul>
+      </details>
+      <p class="method-note" id="method-note">Outcomes are provisional. Expand an incident to inspect the reporting behind its score.</p>
+    </div>
+  </main>
+  <script id="report-data" type="application/json">__REPORT_DATA__</script>
+  <script>__DASHBOARD_JS__</script>
+</body>
+</html>

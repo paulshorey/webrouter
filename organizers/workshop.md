@@ -21,7 +21,7 @@ rest is a suggested split of the other 15.
 
 ## Before the session
 
-- Rebuild the answer key and the window the day before (see the README).
+- Rebuild the answer key and the window the day before (see the [workshop guide](../WORKSHOP.md#about-the-answer-key)).
 - Run the MCP install, the budget call and one `extract` on the presenter machine, with the
   exact commands in `router.md`.
 - If a live service is down, switch to a saved run and say so.
