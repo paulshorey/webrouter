@@ -33,6 +33,10 @@ class DashboardTests(unittest.TestCase):
         visible_html = page.split('<div id="interactive-report" hidden>', 1)[0]
 
         self.assertIn("Collection window · Dec 05, 2026", visible_html)
+        self.assertIn('<dl class="metrics" id="metrics">', visible_html)
+        self.assertIn('<dd id="event-count">2</dd>', visible_html)
+        self.assertIn('<dd id="multi-source-count">1</dd>', visible_html)
+        self.assertIn('<dd id="top-score">2</dd>', visible_html)
         self.assertEqual(re.findall(r'class="coverage-number">(\d+)<', visible_html), ["2", "1"])
         self.assertIn("https://example.test/story?a=1&amp;b=2", visible_html)
         self.assertIn("&lt;img src=x", visible_html)
@@ -42,10 +46,41 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Earlier incident", page)
 
     def test_empty_dashboard_explains_that_there_are_no_saved_snapshots(self):
-        self.assertIn("This dashboard has no saved collection snapshots.", render([]))
+        dashboard = render([])
+        self.assertIn("This dashboard has no saved collection snapshots.", dashboard)
+        self.assertIn('<dl class="metrics" id="metrics" hidden>', dashboard)
         no_incidents = render([snapshot([])])
         self.assertIn("This snapshot has no incidents.", no_incidents)
         self.assertNotIn("This dashboard has no saved collection snapshots.", no_incidents)
+
+    def test_empty_run_shows_failed_sources_and_retry_shows_new_data(self):
+        failed = snapshot([], end="2026-12-11T03:25:45+00:00")
+        failed["routes"] = {
+            "Failed feed": {"status": "error", "error": "Connection error <retry>"},
+            "Partial feed": {"status": "partial", "warning": "Reached the page limit"},
+        }
+        first_render = render([failed]).split('<div id="interactive-report" hidden>', 1)[0]
+        self.assertIn("This snapshot has no incidents.", first_render)
+        self.assertIn("Source intake <span>2 issues</span>", first_render)
+        self.assertIn("Connection error &lt;retry&gt;", first_render)
+        self.assertIn("Reached the page limit", first_render)
+
+        retry = snapshot([incident("New incident", 1)])
+        latest = render([retry, failed]).split('<div id="interactive-report" hidden>', 1)[0]
+        self.assertIn("New incident", latest)
+        self.assertNotIn("Connection error", latest)
+
+    def test_normalizes_collection_window_and_accepts_integral_json_scores(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "cyber-news-latest"
+            directory.mkdir()
+            report = snapshot([incident("Integral score", 2.0)], end="20261212T052545+0200")
+            (directory / "incidents.json").write_text(json.dumps(report), encoding="utf-8")
+
+            reports = read_snapshots(root)
+            self.assertEqual(reports[0]["window"]["end"], "2026-12-12T03:25:45+00:00")
+            self.assertIn('<span class="coverage-number">2</span>', render(reports))
 
     def test_invalid_newer_report_does_not_hide_older_data(self):
         with tempfile.TemporaryDirectory() as tmp:

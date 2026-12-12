@@ -210,7 +210,6 @@
 
   function setActive(report) {
     active = report;
-    for (const id of ["metrics", "filters", "table-head", "footnotes"]) get(id).hidden = !report;
     if (!report) return;
     control.snapshot.value = reportId(report);
     const start = new Date(report.window.start);
@@ -227,6 +226,13 @@
     renderIncidents();
     renderIntake(report);
     get("window").textContent = `Collection window · ${dateRange}`;
+    for (const id of ["metrics", "filters", "table-head", "footnotes", "snapshot-control"]) get(id).hidden = false;
+    showInteractiveReport();
+  }
+
+  function showInteractiveReport() {
+    get("interactive-report").hidden = false;
+    get("static-report").hidden = true;
   }
 
   function loadReports(incoming) {
@@ -267,13 +273,9 @@
     control.file.value = "";
   });
 
+  get("import-control").hidden = false;
   const embedded = JSON.parse(get("report-data").textContent);
   const valid = embedded.filter(isReport).sort((a, b) => Date.parse(b.window.end) - Date.parse(a.window.end));
   loadReports(valid);
-  if (active || !embedded.length) {
-    get("interactive-report").hidden = false;
-    get("static-report").hidden = true;
-    get("import-control").hidden = false;
-    get("snapshot-control").hidden = false;
-  }
+  if (!embedded.length) showInteractiveReport();
 })();
