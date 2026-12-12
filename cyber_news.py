@@ -83,23 +83,29 @@ STOP_WORDS = set((
 GENERIC_WORDS = set((
     "attack attacked attacks breach breaches breached confirmed confirms compromise compromised cyber "
     "cyberattack cyberattacks cybersecurity data disclosed discloses exploit exploitation hackers hacked "
-    "incident incidents leak leaked millions new phishing ransomware report reports security stolen hit by"
+    "incident incidents leak leaked millions new phishing ransomware report reports security stolen hit by "
+    "block blocked blocking blocks investigating investigate investigates investigated probe probes probed "
+    "probing say says said targeting"
 ).split())
 SUBJECT = re.compile(
     r"^(?P<name>[\w&’'. -]{2,65}?)\s+(?:(?P<statement>(?i:says|confirms?|reports?|discloses?|disclosed|"
-    r"reveals?))|(?i:suffer(?:s|ed)?|hit|halts?|takes?|has taken|probes?|investigates?|investigating|"
-    r"website\s+offline|cyber[- ]?attack))\b"
+    r"reveals?))|(?i:suffer(?:s|ed)?|(?:(?:was|were)\s+)?hit\s+by|website\s+offline))\b"
 )
-ACTORS = {"attackers", "criminals", "gang", "hackers", "researchers"}
+ACTORS = {"attackers", "criminals", "gang", "hackers", "officials", "police", "researchers"}
 GENERIC_SUBJECTS = {
     "agency", "business", "company", "firm", "government", "hospital", "organization",
     "retailer", "school", "university", "vendor",
 }
-SELF_REPORT = re.compile(r"^\s+(?:that\s+)?(?:it|its)\b", re.IGNORECASE)
+SELF_REPORT = re.compile(
+    r"^\s+(?:that\s+)?it\s+(?:suffer(?:s|ed)?|experienced|"
+    r"(?:was|has been|had been)\s+(?:breached|compromised|hacked|hit by))\b", re.IGNORECASE,
+)
 DIRECT_INCIDENT = re.compile(
     r"^\s+(?:(?:an?|the)\s+)?(?:cyber[- ]?attack|cyber(?:security)? incident|data (?:breach|leak|theft)|"
     r"ddos attack|intrusion|phishing (?:attack|attempt)|ransomware (?:attack|incident)|security breach|"
-    r"unauthori[sz]ed access)(?:[.!]?$|\s+(?:after|affecting|disrupts?|involving|linked to)\b)", re.IGNORECASE,
+    r"unauthori[sz]ed access)(?:[.!]?$|\s+(?:after|linked to)\b|\s+(?:affecting|disrupts?|involving)\s+"
+    r"(?:its\s+)?(?:appointments?|clients?|consumers?|customers?|employees?|operations?|patients?|"
+    r"records?|services?|systems?|users?)\b)", re.IGNORECASE,
 )
 ATTRIBUTION = re.compile(r"^\s+(?:that\s+)?", re.IGNORECASE)
 ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)

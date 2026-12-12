@@ -59,6 +59,12 @@ class CoverageTests(unittest.TestCase):
             ("FBI says Oak Pharmacy suffered data breach", "FBI says Elm University suffered data breach"),
             ("FBI says ransomware attack hit Oak Pharmacy", "FBI says ransomware attack hit Elm University"),
             ("FBI confirms ransomware attack hit Oak Pharmacy", "FBI confirms ransomware attack hit Elm University"),
+            ("FBI probes ransomware attack on Oak Pharmacy", "FBI probes ransomware attack on Elm University"),
+            ("FBI says it is investigating ransomware attack on Oak Pharmacy",
+             "FBI says it is investigating ransomware attack on Elm University"),
+            ("Microsoft says it blocked phishing attack on Oak Pharmacy",
+             "Microsoft says it blocked phishing attack on Elm University"),
+            ("FBI confirms data breach affecting Oak Pharmacy", "FBI confirms data breach affecting Elm University"),
             ("Hospital Confirms Data Breach in Colorado", "Hospital Confirms Data Breach in Maine"),
         ]
         for first, second in pairs:
