@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import httpx
@@ -47,11 +47,11 @@ BLUESKY_ACCOUNTS = {
     "The Record": "therecordmedia.bsky.social",
     "Brian Krebs": "briankrebs.bsky.social",
 }
-NEWS_QUERIES = (
-    ("ransomware OR \"data breach\" OR cyberattack", "ALL", "en"),
-    ("ciberataque OR \"filtración de datos\" OR ransomware", "MX", "es"),
-    ("ciberataque OR \"vazamento de dados\" OR ransomware", "BR", "pt-br"),
-)
+BRAVE_QUERIES = {
+    "English": ('ransomware OR "data breach" OR cyberattack', "ALL", "en"),
+    "Mexico": ('ciberataque OR "filtración de datos" OR ransomware', "MX", "es"),
+    "Brazil": ('ciberataque OR "vazamento de dados" OR ransomware', "BR", "pt-br"),
+}
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,7 @@ class SourceRecord:
     summary: str = ""
     target_url: str = ""
     date_kind: str = "published"
+    display_title: str = ""
 
 
 def request_json(url: str, *, method: str = "GET", **kwargs):
@@ -85,23 +86,26 @@ def news_records(rows: list[dict], *, date_kind: str) -> Iterator[SourceRecord]:
                            row.get("description") or row.get("content") or "", date_kind=date_kind)
 
 
-def brave_news(key: str, cutoff: datetime, now: datetime) -> Iterator[SourceRecord]:
-    headers = {"X-Subscription-Token": key}
-    for query, country, language in NEWS_QUERIES:
-        payload = request_json(
-            "https://api.search.brave.com/res/v1/news/search", headers=headers,
-            params={"q": query, "country": country, "search_lang": language, "count": 20,
-                    "freshness": f"{cutoff.date()}to{now.date()}"},
-        )
-        yield from news_records(payload["results"], date_kind="search_dated")
+def brave_news(key: str, cutoff: datetime, now: datetime, query: str, country: str,
+               language: str) -> Iterator[SourceRecord]:
+    payload = request_json(
+        "https://api.search.brave.com/res/v1/news/search", headers={"X-Subscription-Token": key},
+        params={"q": query, "country": country, "search_lang": language, "count": 20,
+                "freshness": f"{cutoff.date()}to{now.date()}"},
+    )
+    yield from news_records(payload["results"], date_kind="search_dated")
 
 
 def tavily_news(key: str, cutoff: datetime, now: datetime) -> Iterator[SourceRecord]:
+    # Tavily describes its calendar filters as exclusive. Collection checks exact timestamps.
+    first_day = cutoff.date() - timedelta(days=1)
+    last_day = now.date() + timedelta(days=1)
     payload = request_json(
         "https://api.tavily.com/search", method="POST", headers={"Authorization": f"Bearer {key}"},
         json={"query": "ransomware incidents, data breaches and cyberattacks in public reporting worldwide",
               "topic": "news", "search_depth": "basic", "max_results": 20,
-              "start_date": cutoff.date().isoformat(), "end_date": now.date().isoformat()},
+              "start_date": first_day.isoformat(), "end_date": last_day.isoformat(),
+              "filter_by_published_date": True},
     )
     yield from news_records(payload["results"], date_kind="search_dated")
 
@@ -133,9 +137,10 @@ def x_recent_search(token: str) -> Iterator[SourceRecord]:
         raise ValueError("X returned no search results or result count")
     for post in payload.get("data", []):
         links = post.get("entities", {}).get("urls", [])
-        target = next((link["expanded_url"] for link in links if link.get("expanded_url")), "")
+        link = next((item for item in links if item.get("expanded_url")), {})
         yield SourceRecord(post["text"], f"https://x.com/i/web/status/{post['id']}",
-                           post["created_at"], target_url=target, date_kind="submitted")
+                           post["created_at"], target_url=link.get("expanded_url") or "", date_kind="submitted",
+                           display_title=link.get("title") or "X post")
 
 
 def youtube_search(key: str, cutoff: datetime) -> Iterator[SourceRecord]:
@@ -161,14 +166,17 @@ def reddit_search(token: str, user_agent: str) -> Iterator[SourceRecord]:
         post = item["data"]
         date = datetime.fromtimestamp(post["created_utc"], tz=UTC)
         yield SourceRecord(post["title"], f"https://www.reddit.com{post['permalink']}", date.isoformat(),
-                           post.get("selftext") or "", post.get("url_overridden_by_dest") or "", "submitted")
+                           post.get("selftext") or "", post.get("url_overridden_by_dest") or "", "submitted",
+                           display_title="Reddit post")
 
 
 def washington_breaches(cutoff: datetime) -> Iterator[SourceRecord]:
     url = "https://data.wa.gov/resource/sb4j-ca4h.json"
     rows = request_json(
         url,
-        params={"$where": f"datesubmitted >= '{cutoff.date()}T00:00:00' AND databreachcause != 'Theft or Mistake'", "$order": "datesubmitted DESC, id DESC",
+        params={"$where": f"datesubmitted >= '{cutoff.date()}T00:00:00' AND "
+                          "(databreachcause IS NULL OR databreachcause != 'Theft or Mistake')",
+                "$order": "datesubmitted DESC, id DESC",
                 "$limit": 500, "$select": "id,name,datesubmitted,databreachcause,cyberattacktype"},
     )
     if not isinstance(rows, list):

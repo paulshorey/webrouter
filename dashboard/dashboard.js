@@ -92,6 +92,11 @@
       linked.append(externalLink("Linked source", article.target_url));
       row.append(linked);
     }
+    for (const url of list(article.other_urls)) {
+      const linked = make("span", "evidence-meta");
+      linked.append(externalLink("Another post", url));
+      row.append(linked);
+    }
     return row;
   }
 

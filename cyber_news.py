@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from functools import partial
 import html
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -148,6 +149,7 @@ class Article:
     source_country: str | None = None
     language: str | None = None
     target_url: str = ""
+    linked_urls: tuple[str, ...] = ()
 
 
 def parse_date(value: str | None) -> datetime | None:
@@ -257,7 +259,7 @@ def named_subjects(title: str) -> tuple[str, ...]:
 
 def article(title: str, url: str, date: datetime | None, route: str, date_kind: str,
             summary: str = "", *, source_country: str | None = None, language: str | None = None,
-            target_url: str = "") -> Article | None:
+            target_url: str = "", linked_urls: tuple[str, ...] = ()) -> Article | None:
     title = clean_text(title)
     summary = clean_text(summary)
     url = canonical_url(url)
@@ -266,11 +268,28 @@ def article(title: str, url: str, date: datetime | None, route: str, date_kind: 
         return None
     domain = publisher_id(url)
     cves = tuple(sorted({match.upper() for match in CVE.findall(f"{title} {summary}")}))
+    links = tuple(dict.fromkeys(link for raw in (target_url, *linked_urls)
+                                if (link := canonical_url(raw)) and link != url))
     return Article(title, url, FEED_PUBLISHERS.get(domain, domain), domain, date, date_kind,
-                   route, status, cves, named_subjects(title), source_country, language, canonical_url(target_url))
+                   route, status, cves, named_subjects(title), source_country, language,
+                   links[0] if links else "", links)
 
 
-def parse_feed(payload: bytes, label: str) -> list[Article]:
+class CommunityLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            attributes = dict(attrs)
+            href = attributes.get("href")
+            if (href and "tag" not in (attributes.get("rel") or "").split()
+                    and "mention" not in (attributes.get("class") or "").split()):
+                self.urls.append(href)
+
+
+def parse_feed(payload: bytes, label: str, *, community: bool = False) -> list[Article]:
     root = ET.fromstring(payload)
     records = []
     for item in root.iter():
@@ -283,18 +302,21 @@ def parse_feed(payload: bytes, label: str) -> list[Article]:
                 continue
             fields.setdefault(name, child.get("href") or "".join(child.itertext()).strip())
         published = fields.get("pubDate") or fields.get("published") or fields.get("date")
-        summary = fields.get("description") or fields.get("summary") or fields.get("content") or ""
+        summary = fields.get("description") or fields.get("summary") or fields.get("encoded") or fields.get("content") or ""
         mastodon = label.startswith("Mastodon · ")
         title = clean_text(summary) if mastodon else fields.get("title", "")
+        links = CommunityLinks()
+        if community:
+            links.feed(fields.get("encoded") or summary)
         date_kind = "submitted" if mastodon else "published" if published else "updated"
         result = article(title, fields.get("link", ""), parse_date(published or fields.get("updated")),
-                         f"RSS · {label}", date_kind, summary)
+                         f"RSS · {label}", date_kind, summary, linked_urls=tuple(links.urls))
         if result:
             records.append(result)
     return records
 
 
-def fetch_feed(label: str, url: str) -> list[Article]:
+def fetch_feed(label: str, url: str, *, community: bool = False) -> list[Article]:
     headers = {"User-Agent": "WebRouter-Workshop-CyberNews/1.0"}
     with httpx.stream("GET", url, headers=headers, timeout=15, follow_redirects=True) as response:
         response.raise_for_status()
@@ -303,7 +325,7 @@ def fetch_feed(label: str, url: str) -> list[Article]:
             payload.extend(chunk)
             if len(payload) > 2_000_000:
                 raise ValueError("feed exceeded 2 MB")
-    return parse_feed(payload, label)
+    return parse_feed(payload, label, community=community)
 
 
 def fetch_gdelt(days: int) -> list[Article]:
@@ -443,7 +465,10 @@ def coverage(articles: list[Article], kev: dict[str, dict]) -> list[dict]:
 
 
 def article_json(item: Article) -> dict:
-    return {**asdict(item), "date": item.date.isoformat()}
+    result = asdict(item)
+    result.pop("linked_urls")
+    result["date"] = item.date.isoformat()
+    return result
 
 
 def records_to_articles(route, fetch):
@@ -452,6 +477,8 @@ def records_to_articles(route, fetch):
         result = article(item.title, item.url, parse_date(item.date), route, item.date_kind,
                          item.summary, target_url=item.target_url)
         if result:
+            if item.display_title:
+                result = replace(result, title=clean_text(item.display_title) or route, subjects=())
             records.append(result)
     return records
 
@@ -461,7 +488,8 @@ def record_job(route, kind, fetch):
 
 
 def feed_jobs(feeds, kind):
-    return {f"RSS · {label}": (kind, partial(fetch_feed, label, url)) for label, url in feeds.items()}
+    return {f"RSS · {label}": (kind, partial(fetch_feed, label, url, community=kind == "lead"))
+            for label, url in feeds.items()}
 
 
 def additional_jobs(cutoff, now):
@@ -474,15 +502,24 @@ def additional_jobs(cutoff, now):
         "Washington AG breach notices": record_job(
             "Washington AG breach notices", "primary", partial(cyber_sources.washington_breaches, cutoff)),
     }
+    skipped = {}
+    brave_key = os.environ.get("BRAVE_SEARCH_API_KEY", "").strip()
+    if not brave_key:
+        skipped["Brave News"] = {"status": "disabled", "reason": "Set BRAVE_SEARCH_API_KEY to enable"}
+    elif os.environ.get("BRAVE_NEWS_STORAGE_APPROVED") != "1":
+        skipped["Brave News"] = {"status": "disabled",
+                                 "reason": "Set BRAVE_NEWS_STORAGE_APPROVED=1 after obtaining storage rights"}
+    else:
+        for region, query in cyber_sources.BRAVE_QUERIES.items():
+            route = f"Brave News · {region}"
+            jobs[route] = record_job(route, "news", partial(cyber_sources.brave_news, brave_key, cutoff, now, *query))
     optional = (
-        ("Brave News", "news", "BRAVE_SEARCH_API_KEY", cyber_sources.brave_news, (cutoff, now)),
         ("Tavily News", "news", "TAVILY_API_KEY", cyber_sources.tavily_news, (cutoff, now)),
         ("X", "lead", "X_BEARER_TOKEN", cyber_sources.x_recent_search, ()),
         ("YouTube", "lead", "YOUTUBE_API_KEY", cyber_sources.youtube_search, (cutoff,)),
         ("Reddit", "lead", "REDDIT_ACCESS_TOKEN", cyber_sources.reddit_search,
          (os.environ.get("REDDIT_USER_AGENT", ""),)),
     )
-    skipped = {}
     for route, kind, variable, fetch, args in optional:
         token = os.environ.get(variable, "").strip()
         if route == "Reddit" and token and not args[0].strip():
@@ -536,27 +573,37 @@ def collect(now: datetime, days: int) -> dict:
         except Exception as exc:
             routes[route] = source_error(exc)
 
-    unmatched = []
+    unmatched = {}
     for entry in leads.values():
         lead = entry["article"]
-        target = articles.get(lead.target_url or lead.url)
-        if target:
+        targets = [destination[url] for destination in (articles, primary)
+                   for url in (lead.url, *lead.linked_urls) if url in destination]
+        for target in targets:
             target["discovered_via"].update(entry["discovered_via"])
-        else:
-            unmatched.append(entry)
+        if not targets:
+            key = lead.target_url if len(lead.linked_urls) == 1 else lead.url
+            combined = unmatched.setdefault(key, {"article": lead, "discovered_via": set(), "other_urls": set()})
+            combined["discovered_via"].update(entry["discovered_via"])
+            if lead.url not in {combined["article"].url, combined["article"].target_url}:
+                combined["other_urls"].add(lead.url)
     incidents = coverage([entry["article"] for entry in articles.values()], kev)
     for incident in incidents:
         for item in incident["articles"]:
             item["discovered_via"] = sorted(articles[item["url"]]["discovered_via"])
     return {"window": {"start": cutoff.isoformat(), "end": now.isoformat()}, "routes": routes,
-            "incidents": incidents, "unmatched_social_leads": evidence_json(unmatched),
+            "incidents": incidents, "unmatched_social_leads": evidence_json(unmatched.values()),
             "primary_evidence": evidence_json(primary.values())}
 
 
 def evidence_json(entries) -> list[dict]:
     ordered = sorted(entries, key=lambda entry: entry["article"].date, reverse=True)
-    return [{**article_json(entry["article"]), "discovered_via": sorted(entry["discovered_via"])}
-            for entry in ordered]
+    records = []
+    for entry in ordered:
+        data = {**article_json(entry["article"]), "discovered_via": sorted(entry["discovered_via"])}
+        if entry.get("other_urls"):
+            data["other_urls"] = sorted(entry["other_urls"])
+        records.append(data)
+    return records
 
 
 def add_articles(entries: dict, articles: list[Article]) -> None:
@@ -592,7 +639,7 @@ def write_report(report: dict, directory: Path) -> None:
     for route, status in report["routes"].items():
         count = status.get("qualifying_records", status.get("catalog_entries"))
         summary = status.get("reason") or status.get("error") or f"{count} records"
-        lines.append(f"- {route} · {summary}")
+        lines.append(f"- {route} · {summary.splitlines()[0]}")
     lines.extend(["", f"Primary evidence: {len(report.get('primary_evidence', []))} records.",
                   f"Unmatched community leads: {len(report['unmatched_social_leads'])}. "
                   "The JSON includes all article links, discovery routes, and available CISA KEV context.", ""])
