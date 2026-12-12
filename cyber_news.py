@@ -95,9 +95,11 @@ GENERIC_SUBJECTS = {
     "agency", "business", "company", "firm", "government", "hospital", "organization",
     "retailer", "school", "university", "vendor",
 }
-SELF_REPORT = re.compile(
-    r"^\s+(?:(?:that|an?|the|its)\s+)*(?:it\b|cyber|data\b|ddos\b|hack\b|intrusion\b|"
-    r"phishing\b|ransomware\b|security\b|unauthori[sz]ed access\b)", re.IGNORECASE,
+SELF_REPORT = re.compile(r"^\s+(?:that\s+)?(?:it|its)\b", re.IGNORECASE)
+DIRECT_INCIDENT = re.compile(
+    r"^\s+(?:(?:an?|the)\s+)?(?:cyber[- ]?attack|cyber(?:security)? incident|data (?:breach|leak|theft)|"
+    r"ddos attack|intrusion|phishing (?:attack|attempt)|ransomware (?:attack|incident)|security breach|"
+    r"unauthori[sz]ed access)(?:[.!]?$|\s+(?:after|affecting|disrupts?|involving|linked to)\b)", re.IGNORECASE,
 )
 ATTRIBUTION = re.compile(r"^\s+(?:that\s+)?", re.IGNORECASE)
 ATTACK_TYPES = re.compile(r"\b(?:ransomware|phishing|ddos)\b", re.IGNORECASE)
@@ -170,7 +172,7 @@ def incident_status(title: str, summary: str) -> str | None:
     if ROUNDUP.search(title):
         return None
     initial_clause = re.split(r"\s+(?:after|as|amid)\s+", title, maxsplit=1, flags=re.IGNORECASE)[0]
-    if HEDGED.search(initial_clause):
+    if HEDGED.search(IMPACT_HEDGE.sub("", initial_clause)):
         return "unverified" if any(pattern.search(title) for pattern in
                                    (ATTEMPT, EXPLOITATION, COMPROMISE, POSSIBLE_INCIDENT)) else None
     if ATTEMPT.search(title):
@@ -190,14 +192,18 @@ def incident_status(title: str, summary: str) -> str | None:
     return "incident_reported"
 
 
+def declares_own_incident(verb: str, remainder: str) -> bool:
+    return bool(SELF_REPORT.match(remainder) or (verb.casefold() != "says" and DIRECT_INCIDENT.match(remainder)))
+
+
 def named_subjects(title: str) -> tuple[str, ...]:
     match = SUBJECT.match(title)
     if not match:
         return ()
-    if match["statement"] and not SELF_REPORT.match(title[match.end():]):
+    if match["statement"] and not declares_own_incident(match["statement"], title[match.end():]):
         attributed = ATTRIBUTION.sub("", title[match.end():], count=1)
         match = SUBJECT.match(attributed)
-        if not match or (match["statement"] and not SELF_REPORT.match(attributed[match.end():])):
+        if not match or (match["statement"] and not declares_own_incident(match["statement"], attributed[match.end():])):
             return ()
     name = match["name"]
     if not name[0].isupper() or name.casefold().startswith(("the ", "a ", "an ", "major ")):

@@ -57,6 +57,8 @@ class CoverageTests(unittest.TestCase):
         pairs = [
             ("Russian hackers hit Danish water utility", "Russian hackers hit Polish hospital"),
             ("FBI says Oak Pharmacy suffered data breach", "FBI says Elm University suffered data breach"),
+            ("FBI says ransomware attack hit Oak Pharmacy", "FBI says ransomware attack hit Elm University"),
+            ("FBI confirms ransomware attack hit Oak Pharmacy", "FBI confirms ransomware attack hit Elm University"),
             ("Hospital Confirms Data Breach in Colorado", "Hospital Confirms Data Breach in Maine"),
         ]
         for first, second in pairs:
@@ -95,6 +97,14 @@ class CoverageTests(unittest.TestCase):
     def test_uncertain_impact_does_not_make_a_reported_incident_unverified(self):
         self.assertEqual(incident_status("Acme reports ransomware attack", "Acme described the potential impact "
                                         "on customers."), "incident_reported")
+        self.assertEqual(incident_status("Acme warns of potential impact from ransomware attack", ""),
+                         "incident_reported")
+
+    def test_explicit_self_report_still_names_the_victim(self):
+        first = report("Acme says it suffered ransomware attack", "a.example")
+        second = report("Acme confirms ransomware incident affecting services", "b.example")
+        self.assertEqual(first.subjects, ("acme",))
+        self.assertEqual([item["coverage_score"] for item in coverage([first, second], {})], [2])
 
     @patch("cyber_news.FEEDS", {})
     @patch("cyber_news.fetch_kev", return_value={})
