@@ -51,6 +51,10 @@ as current coverage. Retry if the source failures look temporary, then rerun
 the dashboard generator and repeat step 2 with the retry's `report.md`. The
 empty snapshot remains in the selector alongside any retry and earlier runs.
 
+The latest snapshot and its evidence links are readable in previews that block
+JavaScript. Open the HTML in a browser with JavaScript enabled to switch
+snapshots, filter incidents, or import a report.
+
 ## Sources and coverage
 
 The collector reads direct reporting feeds from specialist, regional, and

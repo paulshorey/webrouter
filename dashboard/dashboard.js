@@ -215,7 +215,8 @@
     control.snapshot.value = reportId(report);
     const start = new Date(report.window.start);
     const end = new Date(report.window.end);
-    get("window").textContent = `Collection window · ${dateFormat.formatRange(start, end)}`;
+    const dateRange = typeof dateFormat.formatRange === "function"
+      ? dateFormat.formatRange(start, end) : `${dateFormat.format(start)} – ${dateFormat.format(end)}`;
     get("event-count").textContent = report.incidents.length;
     get("multi-source-count").textContent = report.incidents.filter((row) => row.coverage_score >= 2).length;
     get("top-score").textContent = report.incidents.reduce((max, row) => Math.max(max, row.coverage_score), 0);
@@ -225,6 +226,7 @@
       ...statuses.map((status) => new Option(statusLabel(status), status)));
     renderIncidents();
     renderIntake(report);
+    get("window").textContent = `Collection window · ${dateRange}`;
   }
 
   function loadReports(incoming) {
@@ -268,4 +270,10 @@
   const embedded = JSON.parse(get("report-data").textContent);
   const valid = embedded.filter(isReport).sort((a, b) => Date.parse(b.window.end) - Date.parse(a.window.end));
   loadReports(valid);
+  if (active || !embedded.length) {
+    get("interactive-report").hidden = false;
+    get("static-report").hidden = true;
+    get("import-control").hidden = false;
+    get("snapshot-control").hidden = false;
+  }
 })();
