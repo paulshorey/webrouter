@@ -1,9 +1,14 @@
 from datetime import UTC, datetime
+import os
 import unittest
 from unittest.mock import Mock, patch
 
 from web_router.exceptions import ProviderError
 
+import httpx
+
+import cyber_sources
+from cyber_news import additional_jobs, record_job
 from cyber_news import article, canonical_url, collect, coverage, fetch_search_fallback, incident_status, parse_feed
 
 
@@ -126,6 +131,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(first.subjects, second.subjects)
         self.assertEqual([item["coverage_score"] for item in coverage([first, second], {})], [1, 1])
 
+    @patch("cyber_news.additional_jobs", return_value=({}, {}))
     @patch("cyber_news.FEEDS", {})
     @patch("cyber_news.fetch_kev", return_value={})
     @patch("cyber_news.fetch_hn", return_value=[])
@@ -193,6 +199,112 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].date, DATE)
         self.assertEqual(items[0].date_kind, "published")
+
+
+
+class AdditionalSourceTests(unittest.TestCase):
+    @patch.dict(os.environ, {}, clear=True)
+    def test_optional_providers_are_disabled_without_credentials(self):
+        jobs, disabled = additional_jobs(DATE, DATE)
+        self.assertIn("Washington AG breach notices", jobs)
+        self.assertIn("Bluesky · The Record", jobs)
+        self.assertEqual(set(disabled), {"Brave News", "Tavily News", "X", "YouTube", "Reddit"})
+        self.assertTrue(all(config["status"] == "disabled" for config in disabled.values()))
+
+    @patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-key"}, clear=True)
+    @patch("cyber_sources.request_json")
+    def test_brave_uses_supported_country_and_language_parameters(self, request):
+        request.return_value = {"results": [
+            {"title": "Hospital confirms data breach", "url": "https://example.com/breach",
+             "page_age": DATE.isoformat()},
+        ]}
+        jobs, _ = additional_jobs(DATE, DATE)
+        kind, fetch = jobs["Brave News"]
+        articles = fetch()
+        self.assertEqual(kind, "news")
+        self.assertEqual(len(articles), 3)
+        self.assertEqual(articles[0].date_kind, "search_dated")
+        self.assertEqual([c.kwargs["params"]["search_lang"] for c in request.call_args_list],
+                         ["en", "es", "pt-br"])
+
+    @patch("cyber_sources.request_json")
+    def test_optional_api_responses_produce_dated_records(self, request):
+        date = DATE.isoformat()
+        request.return_value = {"results": [{"title": "Hospital confirms data breach",
+                                             "url": "https://news.test/story", "published_date": date}]}
+        news, = cyber_sources.tavily_news("token", DATE, DATE)
+        self.assertEqual(news.date, date)
+        self.assertEqual(request.call_args.kwargs["json"]["topic"], "news")
+
+        request.return_value = {"data": [{"id": "7", "text": "Hospital confirms data breach",
+                                          "created_at": date, "entities": {
+                                              "urls": [{"expanded_url": "https://news.test/story"}]}}]}
+        tweet, = cyber_sources.x_recent_search("token")
+        self.assertEqual(tweet.target_url, news.url)
+
+        request.return_value = {"items": [{"id": {"videoId": "video"}, "snippet": {
+            "title": "Hospital confirms data breach", "publishedAt": date}}]}
+        video, = cyber_sources.youtube_search("token", DATE)
+        self.assertEqual(video.url, "https://www.youtube.com/watch?v=video")
+        self.assertNotIn("key", request.call_args.kwargs["params"])
+
+        request.return_value = {"data": {"children": [{"data": {
+            "title": "Hospital confirms data breach", "created_utc": DATE.timestamp(),
+            "permalink": "/r/netsec/comments/a", "url_overridden_by_dest": news.url,
+        }}]}}
+        post, = cyber_sources.reddit_search("token", "test-app")
+        self.assertEqual(post.date, date)
+        self.assertEqual(post.target_url, news.url)
+        self.assertEqual(request.call_args.kwargs["headers"]["User-Agent"], "test-app")
+
+    @patch("cyber_sources.httpx.request")
+    def test_provider_errors_leave_credentials_out_of_report_errors(self, request):
+        response = httpx.Response(401, request=httpx.Request("GET", "https://example.com/?key=private"))
+        request.return_value = response
+        with self.assertRaisesRegex(ValueError, "^Provider returned HTTP 401$"):
+            cyber_sources.request_json("https://example.com/?key=private")
+
+    @patch("cyber_sources.request_json")
+    def test_public_bluesky_record_keeps_post_and_link_and_skips_reposts(self, request):
+        post = {
+            "uri": "at://did:plc:test/app.bsky.feed.post/123",
+            "author": {"did": "did:plc:test"},
+            "record": {"createdAt": DATE.isoformat(), "text": "Read our reporting"},
+            "embed": {"external": {"title": "Hospital confirms data breach", "uri": "https://news.test/story"}},
+        }
+        request.return_value = {"feed": [
+            {"post": post, "reason": {"$type": "app.bsky.feed.defs#reasonRepost"}},
+            {"post": post},
+        ]}
+        result, = cyber_sources.bluesky_author_feed("test")
+        self.assertEqual(result.url, "https://bsky.app/profile/did:plc:test/post/123")
+        self.assertEqual(result.target_url, "https://news.test/story")
+
+    @patch("cyber_news.FEEDS", {})
+    @patch("cyber_news.fetch_kev", return_value={})
+    @patch("cyber_news.fetch_hn", return_value=[])
+    @patch("cyber_news.fetch_gdelt")
+    @patch("cyber_news.additional_jobs")
+    def test_community_and_primary_items_do_not_inflate_coverage(self, extra, gdelt, *_):
+        news = report("Hospital confirms data breach", "news.test")
+        gdelt.return_value = [news]
+        post = cyber_sources.SourceRecord("Hospital confirms data breach", "https://social.test/post",
+                                           DATE.isoformat(), target_url=news.url)
+        standalone = cyber_sources.SourceRecord("Hospital confirms ransomware attack", "https://video.test/123",
+                                                 DATE.isoformat())
+        disclosure = cyber_sources.SourceRecord("Hospital data breach notice", "https://agency.test/notice",
+                                                 "2026-12-03", date_kind="notice_date")
+        extra.return_value = ({
+            "Bluesky": record_job("Bluesky", "lead", lambda: [post]),
+            "Video": record_job("Video", "lead", lambda: [standalone]),
+            "Disclosure": record_job("Disclosure", "primary", lambda: [disclosure]),
+        }, {})
+        result = collect(DATE.replace(hour=12), 7)
+        incident, = result["incidents"]
+        self.assertEqual(incident["coverage_score"], 1)
+        self.assertIn("Bluesky", incident["articles"][0]["discovered_via"])
+        self.assertEqual([entry["url"] for entry in result["unmatched_social_leads"]], [standalone.url])
+        self.assertEqual([entry["url"] for entry in result["primary_evidence"]], [disclosure.url])
 
 
 if __name__ == "__main__":

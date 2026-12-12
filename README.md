@@ -53,16 +53,52 @@ empty snapshot remains in the selector alongside any retry and earlier runs.
 
 ## Sources and coverage
 
-The collector reads six publisher and CERT feeds and uses
+The collector reads direct reporting feeds from specialist, regional, and
+local-language outlets, including BleepingComputer, DataBreaches.net, StateScoop,
+MediaNama, ITWeb Africa, heise security, and Security NEXT. It also uses
 [Nimble WebRouter](https://github.com/Nimbleway/webrouter) for GDELT, Hacker News,
-and the CISA Known Exploited Vulnerabilities catalog. It uses a keyless Exa
-search if GDELT fails. The GDELT query requests up to 100 of the newest results
-within the window, so a busy feed can leave older reporting out. Collection
-requires no account or API key.
+and the CISA Known Exploited Vulnerabilities catalog. If GDELT fails, the
+collector tries Exa. GDELT caps each run at 100 results, and individual feeds
+may contain less than the requested window. The default routes need no account
+or API key.
+
+Open **Primary disclosures and advisories** for Washington state breach
+notifications, government advisories, vendor research, and operator updates.
+Open **Unmatched community leads** for stories surfaced by Hacker News, curated
+Bluesky accounts, Mastodon, podcasts, and any enabled social or video search.
+Those sections appear when the snapshot contains entries. When a community item
+links to an article the collector already has, the article gains a discovery
+route. Only items in the news reporting route contribute to the incident's
+publisher coverage score.
 
 Each run writes `report.md` and `incidents.json` to a new
 `results/cyber-news-*/` directory. The snapshot records article links,
-discovery routes, source failures, and unmatched Hacker News leads.
+discovery routes, source failures, primary evidence, and unmatched leads.
+The [source registry](cyber_sources.py) lists the additional feeds and accounts.
+
+### Enable optional providers
+
+Add the credentials for the providers you want to use to the ignored `.env` in
+the primary checkout, then run the collector with that file. A provider without
+credentials appears as disabled under **Source intake**.
+
+```sh
+uv run --locked --env-file .env cyber_news.py --days 7
+uv run --locked cyber_dashboard.py
+```
+
+| Provider | What to set up | Environment variable |
+| --- | --- | --- |
+| [Brave News](https://api-dashboard.search.brave.com/documentation/services/news-search) | Create a Brave Search API account, choose a plan that includes News Search, and generate a subscription key. Check the [plan and billing terms](https://brave.com/search/api/) before enabling it. Each run makes three news searches for English, Spanish in Mexico, and Portuguese in Brazil. | `BRAVE_SEARCH_API_KEY` |
+| [Tavily News](https://docs.tavily.com/api-reference/endpoint/search) | Create a [Tavily account and API key](https://app.tavily.com/). Each run uses one basic search credit. Check your included credits and add billing only if you want more capacity. | `TAVILY_API_KEY` |
+| [X Recent Search](https://docs.x.com/x-api/posts/search/integrate/overview) | Create a developer app, obtain its app-only bearer token, and fund [pay-per-use API credits](https://docs.x.com/x-api/getting-started/pricing). Set a spending limit if desired. The collector makes one request for up to 25 posts. X recent search only covers the last seven days. | `X_BEARER_TOKEN` |
+| [YouTube Data API](https://developers.google.com/youtube/v3/getting-started) | Enable YouTube Data API v3 in a Google Cloud project, then create and restrict an API key to that API. Review your [YouTube quota](https://developers.google.com/youtube/data/determine_quota_cost). Each run makes one search. | `YOUTUBE_API_KEY` |
+| [Reddit Data API](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) | Request explicit approval for this use case. After approval, provide a current read-only OAuth access token and the identifying user agent for your approved app. Renew the token when it expires. Each run makes one search across r/cybersecurity, r/netsec, and r/privacy. | `REDDIT_ACCESS_TOKEN` and `REDDIT_USER_AGENT` |
+
+The optional news APIs can add publisher coverage. The social and video APIs
+add leads. The collector applies the requested time window locally even when a
+provider returns a broader window. Search-result dates may be page-age dates,
+which can reflect an update. Washington notices use the filing date.
 
 Coverage scores count distinct credited publishers per incident. Publisher IDs
 use the article hostname with `www.` removed and selected edition aliases

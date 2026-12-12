@@ -81,10 +81,17 @@
   function sourceRow(article, credited) {
     const row = make("li");
     const routes = list(article.discovered_via).length ? article.discovered_via : [article.route];
-    const meta = [article.publisher, dateText(article.date), ...routes].filter(Boolean);
+    const date = article.date_kind === "notice_date" && typeof article.date === "string"
+      ? article.date.slice(0, 10) : dateText(article.date);
+    const meta = [article.publisher, date, ...routes].filter(Boolean);
     if (credited?.has(article.publisher_id)) meta.push("Credited publisher");
     row.append(externalLink(article.title || article.publisher || "Source", article.url));
     if (meta.length) row.append(make("span", "evidence-meta", meta.join(" · ")));
+    if (article.target_url && article.target_url !== article.url) {
+      const linked = make("span", "evidence-meta");
+      linked.append(externalLink("Linked source", article.target_url));
+      row.append(linked);
+    }
     return row;
   }
 
@@ -167,15 +174,22 @@
     const routes = objectEntries(report.routes);
     get("source-intake").hidden = !routes.length;
     const failures = routes.filter(([, result]) => result?.status === "error").length;
-    get("source-summary").textContent = failures ? `${failures} ${failures === 1 ? "issue" : "issues"}` : `${routes.length} channels`;
+    const attempted = routes.filter(([, result]) => result?.status !== "disabled").length;
+    get("source-summary").textContent = failures ? `${failures} ${failures === 1 ? "issue" : "issues"}` : `${attempted} channels`;
     get("routes").replaceChildren(...routes.map(([name, result]) => {
       const entry = make("div");
       const count = result?.qualifying_records ?? result?.catalog_entries;
       const text = result?.status === "error" ? (result.error || "Intake failed")
+        : result?.status === "disabled" ? (result.reason || "Disabled")
         : typeof count === "number" ? `${count} ${count === 1 ? "record" : "records"}` : "Completed";
       entry.append(make("dt", "", name), make("dd", "", text));
       return entry;
     }));
+
+    const primary = list(report.primary_evidence).filter(Boolean);
+    get("primary-evidence").hidden = !primary.length;
+    get("primary-count").textContent = primary.length;
+    get("primary-items").replaceChildren(...primary.map((item) => sourceRow(item)));
 
     const leads = list(report.unmatched_social_leads).filter(Boolean);
     get("unmatched-leads").hidden = !leads.length;
