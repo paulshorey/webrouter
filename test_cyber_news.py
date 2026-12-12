@@ -331,6 +331,28 @@ class AdditionalSourceTests(unittest.TestCase):
         self.assertEqual(result.url, "https://bsky.app/profile/did:plc:test/post/123")
         self.assertEqual(result.target_url, "https://news.test/story")
 
+    @patch("cyber_sources.request_json")
+    def test_public_post_excerpts_are_shortened_after_classification(self, request):
+        text = "Community update with additional background. " * 5 + "Hospital confirms a data breach."
+        request.return_value = {"feed": [{"post": {
+            "uri": "at://did:plc:test/app.bsky.feed.post/123", "author": {"did": "did:plc:test"},
+            "record": {"createdAt": DATE.isoformat(), "text": text, "facets": [{"features": [
+                {"$type": "app.bsky.richtext.facet#link", "uri": "https://news.test/article"},
+            ]}]},
+        }}]}
+        _, fetch = record_job("Bluesky", "lead", lambda: cyber_sources.bluesky_author_feed("test"))
+        bluesky, = fetch()
+        payload = f'''<rss><channel><item><link>https://mastodon.test/post</link>
+          <pubDate>Thu, 10 Dec 2026 00:00:00 GMT</pubDate><description><![CDATA[{text}
+          <a class="mention" href="https://mastodon.test/person">Person</a>
+          <a href="https://news.test/article">Read more</a>]]></description></item></channel></rss>'''
+        mastodon, = parse_feed(payload.encode(), "Mastodon · Test", community=True)
+        for item in (bluesky, mastodon):
+            self.assertEqual(item.status, "reported_compromise")
+            self.assertLessEqual(len(item.title), 160)
+            self.assertNotIn("data breach", item.title)
+            self.assertEqual(item.target_url, "https://news.test/article")
+
     @patch("cyber_news.FEEDS", {})
     @patch("cyber_news.fetch_kev", return_value={})
     @patch("cyber_news.fetch_hn", return_value=[])

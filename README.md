@@ -67,10 +67,11 @@ notifications, government advisories, vendor research, and operator updates.
 Open **Unmatched community leads** for stories surfaced by Hacker News, curated
 Bluesky accounts, Mastodon, podcasts, and any enabled social or video search.
 Those sections appear when the snapshot contains entries. When a community item
-links to a news article or primary disclosure the collector already has, that
-record gains a discovery route. The unmatched list groups posts sharing the
-same single destination and keeps links to the original posts. Only items in
-the news reporting routes contribute to the incident's publisher coverage score.
+passes the incident filter and links to a news article or primary disclosure
+the collector already has, that record gains a discovery route. The unmatched
+list groups posts sharing the same single destination and keeps links to the
+original posts. Only items in the news reporting routes contribute to the
+incident's publisher coverage score.
 
 Each run writes `report.md` and `incidents.json` to a new
 `results/cyber-news-*/` directory. The snapshot records article links,
@@ -103,14 +104,15 @@ which can reflect an update. Washington notices use the reported filing date
 and link to the state dataset record. The [Washington Attorney General directory](https://www.atg.wa.gov/data-breach-notifications)
 lists the original notices.
 
-Keep the snapshots and offline dashboard private when using credentialed
-providers. The dashboard HTML embeds snapshot data. Use X, YouTube, and Reddit
-only if your use and retention meet their applicable terms and available
-permissions. The collector uses X and Reddit post text to identify leads in
-memory and records the post URL with a short label or linked article title. It
-does not check for later removals or refreshes. For data that has expired or
-must be removed, update or remove affected local snapshots and regenerate the
-dashboard. Replace or remove any copies of the previous HTML as well. See the
+Keep snapshots and the offline dashboard private. The HTML embeds snapshot data,
+including short excerpts from public Mastodon posts and Bluesky posts without
+an article title. The collector uses X and Reddit post text to identify leads
+in memory and records the post URL with a short label or linked article title.
+Use X, YouTube, and Reddit only if your use and retention meet their applicable
+terms and available permissions. The collector does not check for later removals
+or refreshes. For data that has expired or must be removed, update or remove
+affected local snapshots and regenerate the dashboard. Replace or remove any
+copies of the previous HTML as well. See the
 [X developer policy](https://docs.x.com/developer-terms/agreement-and-policy),
 [YouTube policies](https://developers.google.com/youtube/terms/developer-policies),
 and [Reddit data API rules](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).

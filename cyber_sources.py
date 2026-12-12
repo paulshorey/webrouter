@@ -63,6 +63,7 @@ class SourceRecord:
     target_url: str = ""
     date_kind: str = "published"
     display_title: str = ""
+    linked_urls: tuple[str, ...] = ()
 
 
 def request_json(url: str, *, method: str = "GET", **kwargs):
@@ -122,9 +123,13 @@ def bluesky_author_feed(handle: str) -> Iterator[SourceRecord]:
         record = post["record"]
         link = post.get("embed", {}).get("external", {})
         text = record.get("text") or ""
+        linked_title = link.get("title") or ""
+        linked_urls = tuple(feature["uri"] for facet in record.get("facets", []) for feature in facet["features"]
+                            if feature.get("$type") == "app.bsky.richtext.facet#link" and feature.get("uri"))
         url = f"https://bsky.app/profile/{post['author']['did']}/post/{post['uri'].rsplit('/', 1)[-1]}"
-        yield SourceRecord(link.get("title") or text, url, record.get("createdAt") or "", text,
-                           link.get("uri") or "", "submitted")
+        yield SourceRecord(linked_title or text, url, record.get("createdAt") or "", text,
+                           link.get("uri") or "", "submitted", display_title="" if linked_title else text,
+                           linked_urls=linked_urls)
 
 
 def x_recent_search(token: str) -> Iterator[SourceRecord]:

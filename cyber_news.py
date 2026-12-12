@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from textwrap import shorten
 import time
 import unicodedata
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -289,6 +290,11 @@ class CommunityLinks(HTMLParser):
                 self.urls.append(href)
 
 
+def with_post_title(item: Article, title: str) -> Article:
+    excerpt = shorten(clean_text(title), width=160, placeholder="…")
+    return replace(item, title=excerpt or item.route, subjects=())
+
+
 def parse_feed(payload: bytes, label: str, *, community: bool = False) -> list[Article]:
     root = ET.fromstring(payload)
     records = []
@@ -312,7 +318,7 @@ def parse_feed(payload: bytes, label: str, *, community: bool = False) -> list[A
         result = article(title, fields.get("link", ""), parse_date(published or fields.get("updated")),
                          f"RSS · {label}", date_kind, summary, linked_urls=tuple(links.urls))
         if result:
-            records.append(result)
+            records.append(with_post_title(result, title) if mastodon else result)
     return records
 
 
@@ -475,11 +481,9 @@ def records_to_articles(route, fetch):
     records = []
     for item in fetch():
         result = article(item.title, item.url, parse_date(item.date), route, item.date_kind,
-                         item.summary, target_url=item.target_url)
+                         item.summary, target_url=item.target_url, linked_urls=item.linked_urls)
         if result:
-            if item.display_title:
-                result = replace(result, title=clean_text(item.display_title) or route, subjects=())
-            records.append(result)
+            records.append(with_post_title(result, item.display_title) if item.display_title else result)
     return records
 
 
