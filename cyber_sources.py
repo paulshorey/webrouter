@@ -3,7 +3,8 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlencode
+from html.parser import HTMLParser
+from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
 
@@ -27,6 +28,13 @@ NEWS_FEEDS = {
     "WeLiveSecurity (Spanish)": "https://www.welivesecurity.com/es/rss/feed/",
     "heise security (German)": "https://www.heise.de/security/rss/news-atom.xml",
     "Security NEXT (Japanese)": "https://www.security-next.com/feed",
+    "ScanNetSecurity (Japanese)": "https://scan.netsecurity.ne.jp/rss/index.rdf",
+    "Golem Security (German)": "https://rss.golem.de/rss.php?feed=RSS2.0&ms=security",
+    "Security.NL (Dutch)": "https://www.security.nl/rss/headlines.xml",
+    "404 Media": "https://www.404media.co/rss/",
+    "TechCrunch Security": "https://techcrunch.com/category/security/feed/",
+    "BBC Technology": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+    "The Guardian Cybercrime": "https://www.theguardian.com/technology/cybercrime/rss",
 }
 PRIMARY_FEEDS = {
     "CISA cybersecurity advisories": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
@@ -34,6 +42,13 @@ PRIMARY_FEEDS = {
     "AWS Security": "https://aws.amazon.com/blogs/security/feed/",
     "Google Threat Intelligence": "https://feeds.feedburner.com/threatintelligence/pvexyqv7v0v",
     "Cloudflare Status": "https://www.cloudflarestatus.com/history.rss",
+    "GitHub Status": "https://www.githubstatus.com/history.rss",
+    "Cisco Talos": "https://blog.talosintelligence.com/rss/",
+    "Sophos X-Ops": "https://www.sophos.com/en-us/category/threat-research/feed",
+    "United Kingdom NCSC": "https://www.ncsc.gov.uk/api/1/services/v1/news-rss-feed.xml",
+    "Australia ACSC": "https://www.cyber.gov.au/rss/alerts",
+    "Netherlands NCSC": "https://advisories.ncsc.nl/rss/advisories",
+    "Spain INCIBE": "https://www.incibe.es/incibe-cert/alerta-temprana/avisos/feed",
 }
 LEAD_FEEDS = {
     "Mastodon · Brian Krebs": "https://infosec.exchange/@briankrebs.rss",
@@ -41,6 +56,10 @@ LEAD_FEEDS = {
     "Mastodon · #ransomware": "https://infosec.exchange/tags/ransomware.rss",
     "Risky Business podcast": "https://risky.biz/feeds/risky-business/",
     "Risky Business News": "https://risky.biz/feeds/risky-business-news/",
+    "SANS Internet Storm Center": "https://isc.sans.edu/rssfeed.xml",
+    "Lobsters Security": "https://lobste.rs/t/security.rss",
+    "Lemmy · Cybersecurity": "https://lemmy.world/feeds/c/cybersecurity.xml",
+    "CISO News filing index": "https://www.cisonews.net/rss.xml",
 }
 BLUESKY_ACCOUNTS = {
     "BleepingComputer": "bleepingcomputer.com",
@@ -194,3 +213,81 @@ def washington_breaches(cutoff: datetime) -> Iterator[SourceRecord]:
             params = urlencode({"id": record_id})
             yield SourceRecord(f"{name} data breach notice", f"{url}?{params}", row["datesubmitted"],
                                details, date_kind="notice_date")
+
+
+CALIFORNIA_BREACHES_URL = "https://oag.ca.gov/privacy/databreach/list"
+CALIFORNIA_REPORT_LIMIT = 8
+
+
+class CaliforniaBreachTable(HTMLParser):
+    """Read organization links and report dates from the public breach directory."""
+
+    def __init__(self):
+        super().__init__()
+        self.records: list[SourceRecord] = []
+        self.has_next = False
+        self._cell = ""
+        self._url = ""
+        self._name: list[str] = []
+        self._reported: list[str] = []
+        self._seen_org_cells = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self._url = ""
+            self._name.clear()
+            self._reported.clear()
+        if tag == "td":
+            classes = dict(attrs).get("class", "").split()
+            if "views-field-field-sb24-org-name" in classes:
+                self._cell = "organization"
+                self._seen_org_cells = True
+            elif "views-field-created" in classes:
+                self._cell = "reported"
+        if tag != "a":
+            return
+        link = dict(attrs)
+        if link.get("title") == "Go to next page":
+            self.has_next = True
+        if self._cell == "organization":
+            url = urljoin(CALIFORNIA_BREACHES_URL, link.get("href") or "")
+            parsed = urlsplit(url)
+            if parsed.scheme == "https" and parsed.netloc == "oag.ca.gov" and parsed.path.startswith(
+                "/ecrime/databreach/reports/"
+            ):
+                self._url = url
+
+    def handle_data(self, data):
+        if self._cell == "organization":
+            self._name.append(data)
+        elif self._cell == "reported":
+            self._reported.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "td":
+            self._cell = ""
+        if tag == "tr" and self._url and self._reported:
+            name = " ".join("".join(self._name).split())
+            day = datetime.strptime("".join(self._reported).strip(), "%m/%d/%Y").date()
+            if name:
+                self.records.append(SourceRecord(f"{name} data breach notice", self._url,
+                                                 day.isoformat(), date_kind="notice_date"))
+
+    def finish(self) -> None:
+        if not self._seen_org_cells or not self.records:
+            raise ValueError("California breach directory did not contain recognizable notice rows")
+
+
+def california_breaches(cutoff: datetime) -> Iterator[SourceRecord]:
+    with httpx.Client(timeout=15) as client:
+        for page in range(CALIFORNIA_REPORT_LIMIT):
+            response = client.get(CALIFORNIA_BREACHES_URL,
+                                  params={"order": "created", "sort": "desc", "page": page})
+            response.raise_for_status()
+            table = CaliforniaBreachTable()
+            table.feed(response.text)
+            table.close()
+            table.finish()
+            yield from table.records
+            if not table.has_next or min(item.date for item in table.records) < cutoff.date().isoformat():
+                return

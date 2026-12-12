@@ -374,6 +374,23 @@ def fetch_search_fallback(days: int) -> list[Article]:
     return records
 
 
+def fetch_parallel_news(cutoff: datetime) -> list[Article]:
+    query = (f"Independent local and regional news worldwide since {cutoff.date()} about named "
+             "organizations reporting data breaches, ransomware incidents, or blocked cyberattacks. "
+             "Find original publisher coverage in any language and include publication dates.")
+    with WebRouter() as router:
+        response = router.search(query, provider="parallel-mcp", max_results=20, timeout=20)
+    records = []
+    for row in response.results:
+        date = str(row.published_date or "")
+        kind = "search_date" if len(date) == 10 else "search_dated"
+        item = article(row.title, row.url, parse_date(date), "WebRouter · parallel-mcp", kind,
+                       row.description or "")
+        if item:
+            records.append(item)
+    return records
+
+
 def fetch_hn(cutoff: datetime) -> list[Article]:
     with WebRouter() as router:
         result = router.call_vendor("hn-algolia.search_by_date", {
@@ -503,6 +520,9 @@ def additional_jobs(cutoff, now):
         **{f"Bluesky · {label}": record_job(f"Bluesky · {label}", "lead",
                                            partial(cyber_sources.bluesky_author_feed, handle))
            for label, handle in cyber_sources.BLUESKY_ACCOUNTS.items()},
+        "WebRouter · parallel-mcp": ("news", partial(fetch_parallel_news, cutoff)),
+        "California AG breach notices": record_job(
+            "California AG breach notices", "primary", partial(cyber_sources.california_breaches, cutoff)),
         "Washington AG breach notices": record_job(
             "Washington AG breach notices", "primary", partial(cyber_sources.washington_breaches, cutoff)),
     }
@@ -536,7 +556,7 @@ def additional_jobs(cutoff, now):
 
 
 def window_contains(item: Article, cutoff: datetime, now: datetime) -> bool:
-    if item.date_kind == "notice_date":
+    if item.date_kind in {"notice_date", "search_date"}:
         return cutoff.date() <= item.date.date() <= now.date()
     return cutoff <= item.date <= now
 

@@ -81,7 +81,7 @@
   function sourceRow(article, credited) {
     const row = make("li");
     const routes = list(article.discovered_via).length ? article.discovered_via : [article.route];
-    const date = article.date_kind === "notice_date" && typeof article.date === "string"
+    const date = ["notice_date", "search_date"].includes(article.date_kind) && typeof article.date === "string"
       ? article.date.slice(0, 10) : dateText(article.date);
     const meta = [article.publisher, date, ...routes].filter(Boolean);
     if (credited?.has(article.publisher_id)) meta.push("Credited publisher");
