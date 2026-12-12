@@ -67,6 +67,7 @@ Open **Primary disclosures and advisories** for California and Washington state
 breach notices, government advisories, vendor research, and operator updates.
 California entries link to the official notice and use its reported date. The
 collector checks up to eight pages of the newest California reports per run.
+Source intake flags partial California coverage and keeps any notices already read.
 Open **Unmatched community leads** for stories surfaced by Hacker News, curated
 Bluesky accounts, Mastodon, Lemmy, Lobsters, podcasts, and any enabled social or video search.
 Those sections appear when the snapshot contains entries. When a community item

@@ -178,16 +178,17 @@
   function renderIntake(report) {
     const routes = objectEntries(report.routes);
     get("source-intake").hidden = !routes.length;
-    const failures = routes.filter(([, result]) => result?.status === "error").length;
+    const issues = routes.filter(([, result]) => ["error", "partial"].includes(result?.status)).length;
     const attempted = routes.filter(([, result]) => result?.status !== "disabled").length;
-    get("source-summary").textContent = failures ? `${failures} ${failures === 1 ? "issue" : "issues"}` : `${attempted} channels`;
+    get("source-summary").textContent = issues ? `${issues} ${issues === 1 ? "issue" : "issues"}` : `${attempted} channels`;
     get("routes").replaceChildren(...routes.map(([name, result]) => {
       const entry = make("div");
       const count = result?.qualifying_records ?? result?.catalog_entries;
       const text = result?.status === "error" ? (result.error || "Intake failed")
         : result?.status === "disabled" ? (result.reason || "Disabled")
         : typeof count === "number" ? `${count} ${count === 1 ? "record" : "records"}` : "Completed";
-      entry.append(make("dt", "", name), make("dd", "", text));
+      const detail = result?.warning ? `${text} · ${result.warning}` : text;
+      entry.append(make("dt", "", name), make("dd", "", detail));
       return entry;
     }));
 

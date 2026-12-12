@@ -210,6 +210,9 @@ class AdditionalSourceTests(unittest.TestCase):
         jobs, disabled = additional_jobs(DATE, DATE)
         self.assertIn("Washington AG breach notices", jobs)
         self.assertIn("Bluesky · The Record", jobs)
+        self.assertEqual(jobs["WebRouter · parallel-mcp"][0], "news")
+        self.assertEqual(jobs["California AG breach notices"][0], "primary")
+        self.assertEqual(jobs["RSS · Lemmy · Cybersecurity"][0], "lead")
         self.assertEqual(set(disabled), {"Brave News", "Tavily News", "X", "YouTube", "Reddit"})
         self.assertTrue(all(config["status"] == "disabled" for config in disabled.values()))
 
@@ -409,23 +412,26 @@ class AdditionalSourceTests(unittest.TestCase):
         self.assertEqual(filing.title, "Test Hospital data breach notice")
         self.assertIn("databreachcause IS NULL", request.call_args.kwargs["params"]["$where"])
 
+    @staticmethod
+    def california_page(*reported_dates, has_next=True):
+        rows = "".join(f"""
+            <tr>
+              <td class="views-field views-field-field-sb24-org-name">
+                <a href="/ecrime/databreach/reports/sb24-{record_id}">Example &amp; Co.</a>
+              </td>
+              <td class="views-field-field-sb24-breach-date">07/01/2026</td>
+              <td class="views-field views-field-created active">{reported}</td>
+            </tr>
+        """ for record_id, reported in enumerate(reported_dates, start=123))
+        next_link = '<a title="Go to next page" href="?page=2">next</a>' if has_next else ""
+        return Mock(text=f"<table>{rows}</table>{next_link}")
+
     @patch("cyber_sources.httpx.Client")
     def test_california_notice_links_and_reported_dates_follow_pagination(self, client_class):
-        def page(first_reported, next_link):
-            return f"""
-                <table><tr>
-                  <td class="views-field views-field-field-sb24-org-name">
-                    <a href="/ecrime/databreach/reports/sb24-123">Example &amp; Co.</a>
-                  </td>
-                  <td class="views-field-field-sb24-breach-date">07/01/2026</td>
-                  <td class="views-field views-field-created active">{first_reported}</td>
-                </tr></table>{next_link}
-            """
-
         client = client_class.return_value.__enter__.return_value
         client.get.side_effect = [
-            Mock(text=page("12/10/2026", '<a title="Go to next page" href="?page=1">next</a>')),
-            Mock(text=page("12/09/2026", '<a title="Go to next page" href="?page=2">next</a>')),
+            self.california_page("12/10/2026"),
+            self.california_page("12/09/2026"),
         ]
         records = list(cyber_sources.california_breaches(DATE))
         self.assertEqual([row.date for row in records], ["2026-12-10", "2026-12-09"])
@@ -433,6 +439,43 @@ class AdditionalSourceTests(unittest.TestCase):
         self.assertEqual(records[0].url, "https://oag.ca.gov/ecrime/databreach/reports/sb24-123")
         self.assertEqual(records[0].date_kind, "notice_date")
         self.assertEqual([call.kwargs["params"]["page"] for call in client.get.call_args_list], [0, 1])
+
+    @patch("cyber_news.FEEDS", {})
+    @patch("cyber_news.fetch_kev", return_value={})
+    @patch("cyber_news.fetch_hn", return_value=[])
+    @patch("cyber_news.fetch_gdelt", return_value=[])
+    @patch("cyber_news.additional_jobs")
+    @patch("cyber_sources.httpx.Client")
+    def test_california_keeps_valid_records_when_route_is_partial(self, client_class, extra, *_):
+        client = client_class.return_value.__enter__.return_value
+        route = "California AG breach notices"
+        cutoff = DATE - timedelta(days=30)
+        extra.return_value = ({
+            route: record_job(route, "primary", lambda: cyber_sources.california_breaches(cutoff)),
+        }, {})
+        recent_page = self.california_page("12/10/2026")
+        for pages, warning in (
+            ([recent_page] * 8, "8-page limit"),
+            ([recent_page, httpx.ReadTimeout("Timed out")], "stopped at page 2"),
+            ([recent_page, Mock(text="<html>Unrecognized directory</html>")], "stopped at page 2"),
+            ([self.california_page("12/10/2026", "unknown", has_next=False)], "1 malformed notice"),
+        ):
+            with self.subTest(warning=warning):
+                client.get.reset_mock(side_effect=True)
+                client.get.side_effect = pages
+                result = collect(DATE, 30)
+                self.assertEqual(result["routes"][route]["status"], "partial")
+                self.assertIn(warning, result["routes"][route]["warning"])
+                self.assertEqual(len(result["primary_evidence"]), 1)
+                self.assertEqual(client.get.call_count, len(pages))
+
+    @patch("cyber_sources.httpx.Client")
+    def test_california_stops_at_last_page_even_when_date_is_in_range(self, client_class):
+        client = client_class.return_value.__enter__.return_value
+        client.get.side_effect = [self.california_page("12/10/2026", has_next=False)]
+        filing, = cyber_sources.california_breaches(DATE)
+        self.assertEqual(filing.date, "2026-12-10")
+        client.get.assert_called_once()
 
     @patch("cyber_news.WebRouter")
     def test_parallel_preserves_date_precision_without_inventing_a_timestamp(self, router_class):
@@ -457,11 +500,13 @@ class AdditionalSourceTests(unittest.TestCase):
                     "unmatched_social_leads": [], "routes": {
                         "Example": {"status": "error", "error": "Feed unavailable\nextra detail"},
                         "Optional": {"status": "disabled", "reason": "Missing key"},
+                        "Directory": {"status": "partial", "qualifying_records": 4, "warning": "Page limit"},
                     }}
         with TemporaryDirectory() as folder:
             write_report(snapshot, Path(folder))
             description = (Path(folder) / "report.md").read_text()
         self.assertIn("- Example · Feed unavailable\n- Optional · Missing key\n", description)
+        self.assertIn("- Directory · 4 records · Page limit\n", description)
         self.assertNotIn("extra detail", description)
 
 

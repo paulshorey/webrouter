@@ -382,8 +382,8 @@ def fetch_parallel_news(cutoff: datetime) -> list[Article]:
         response = router.search(query, provider="parallel-mcp", max_results=20, timeout=20)
     records = []
     for row in response.results:
-        date = str(row.published_date or "")
-        kind = "search_date" if len(date) == 10 else "search_dated"
+        date = str(row.published_date or "").strip()
+        kind = "search_date" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "search_dated"
         item = article(row.title, row.url, parse_date(date), "WebRouter · parallel-mcp", kind,
                        row.description or "")
         if item:
@@ -494,13 +494,24 @@ def article_json(item: Article) -> dict:
     return result
 
 
+@dataclass(frozen=True)
+class PartialIntake:
+    articles: list[Article]
+    warning: str
+
+
 def records_to_articles(route, fetch):
     records = []
-    for item in fetch():
-        result = article(item.title, item.url, parse_date(item.date), route, item.date_kind,
-                         item.summary, target_url=item.target_url, linked_urls=item.linked_urls)
-        if result:
-            records.append(with_post_title(result, item.display_title) if item.display_title else result)
+    try:
+        for item in fetch():
+            result = article(item.title, item.url, parse_date(item.date), route, item.date_kind,
+                             item.summary, target_url=item.target_url, linked_urls=item.linked_urls)
+            if result:
+                records.append(with_post_title(result, item.display_title) if item.display_title else result)
+    except cyber_sources.IncompleteSource as exc:
+        if not records:
+            raise
+        return PartialIntake(records, str(exc))
     return records
 
 
@@ -582,8 +593,14 @@ def collect(now: datetime, days: int) -> dict:
                     kev = items
                     routes[route] = {"status": "ok", "catalog_entries": len(kev)}
                     continue
-                recent = [item for item in items if window_contains(item, cutoff, now)]
-                routes[route] = {"status": "ok", "qualifying_records": len(recent)}
+                partial_intake = items if isinstance(items, PartialIntake) else None
+                records = partial_intake.articles if partial_intake else items
+                recent = [item for item in records if window_contains(item, cutoff, now)]
+                if partial_intake:
+                    routes[route] = {"status": "partial", "qualifying_records": len(recent),
+                                     "warning": partial_intake.warning}
+                else:
+                    routes[route] = {"status": "ok", "qualifying_records": len(recent)}
                 add_articles(destinations[kind], recent)
             except Exception as exc:
                 routes[route] = source_error(exc)
@@ -663,6 +680,8 @@ def write_report(report: dict, directory: Path) -> None:
     for route, status in report["routes"].items():
         count = status.get("qualifying_records", status.get("catalog_entries"))
         summary = status.get("reason") or status.get("error") or f"{count} records"
+        if warning := status.get("warning"):
+            summary = f"{summary} · {warning}"
         lines.append(f"- {route} · {summary.splitlines()[0]}")
     lines.extend(["", f"Primary evidence: {len(report.get('primary_evidence', []))} records.",
                   f"Unmatched community leads: {len(report['unmatched_social_leads'])}. "
